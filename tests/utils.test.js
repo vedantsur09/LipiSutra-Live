@@ -13,6 +13,10 @@ import {
   isSupportedImage,
   isWithinSizeLimit
 } from "../src/utils/images.js";
+import {
+  formatJsonExport,
+  formatPlainTextExport
+} from "../src/utils/export.js";
 
 describe("diff utility", () => {
   it("marks only changed or inserted words using LCS", () => {
@@ -101,5 +105,35 @@ describe("image validation utilities", () => {
     assert.equal(isWithinSizeLimit({ size: MAX_IMAGE_BYTES }), true);
     assert.equal(isWithinSizeLimit({ size: MAX_IMAGE_BYTES + 1 }), false);
     assert.equal(isWithinSizeLimit({ size: 0 }), false);
+  });
+});
+
+describe("export utilities", () => {
+  const sampleResult = {
+    script: "Modi",
+    era: "18th Century",
+    overallAccuracy: "88%",
+    summary: "Royal administrative grant.",
+    transcript: 'श्री <predict confidence="0.8">राजा</predict> <verified>आज्ञा</verified>',
+    modernMarathi: "राजाची आज्ञा.",
+    locations: [{ name: "Satara", lat: 17.68, lng: 74.01 }]
+  };
+
+  it("formats plain text export with stripped annotation tags", () => {
+    const text = formatPlainTextExport(sampleResult);
+    assert.match(text, /Script: Modi/);
+    assert.match(text, /Era: 18th Century/);
+    assert.match(text, /श्री राजा आज्ञा/);
+    assert.doesNotMatch(text, /<predict|<verified/);
+    assert.match(text, /Satara/);
+  });
+
+  it("formats structured JSON export preserving clean and raw transcripts", () => {
+    const parsed = JSON.parse(formatJsonExport(sampleResult));
+    assert.equal(parsed.script, "Modi");
+    assert.equal(parsed.transcript, "श्री राजा आज्ञा");
+    assert.equal(parsed.rawTranscript, sampleResult.transcript);
+    assert.equal(parsed.locations[0].name, "Satara");
+    assert.ok(parsed.exportedAt);
   });
 });

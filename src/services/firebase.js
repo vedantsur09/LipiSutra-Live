@@ -58,7 +58,7 @@ export async function resolveUserRole(user) {
 }
 
 export function hasViewAccess(role, targetView) {
-  if (targetView === "public") return true;
+  if (targetView === "public" || targetView === "archives") return true;
   if (targetView === "historian") return role === "historian" || role === "admin";
   if (targetView === "museum") return role === "museum" || role === "admin";
   return false;
