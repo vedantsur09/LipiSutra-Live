@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { db } from "../services/firebase";
+import { auth, db } from "../services/firebase";
 import {
   collection,
   doc,
@@ -198,7 +198,15 @@ export default function HistorianView({ theme }) {
         reconstructionNeeded: selectedDoc.reconstructionNeeded || []
       };
 
+      const reviewerUid = auth.currentUser?.uid;
+      if (!reviewerUid) {
+        throw new Error("You must be signed in as a historian to submit a verification.");
+      }
+
       const docRef = doc(db, "documents", selectedDoc.id);
+      const correctionRef = doc(db, "corrections", selectedDoc.id);
+      const reviewedAt = serverTimestamp();
+
       await runTransaction(db, async (transaction) => {
         const snap = await transaction.get(docRef);
         if (!snap.exists()) {
@@ -214,7 +222,18 @@ export default function HistorianView({ theme }) {
           highlightedFields: changedKeys,
           editedOnce: true,
           status: "verified",
-          reviewedAt: serverTimestamp()
+          reviewedAt
+        });
+        transaction.set(correctionRef, {
+          docId: selectedDoc.id,
+          reviewerUid,
+          reviewerEmail: auth.currentUser?.email || "",
+          originalAiOutput: originalValues,
+          historianEdits: changedFields,
+          highlightedFields: changedKeys,
+          diffTranscript: transcript,
+          editedFieldCount: changedKeys.length,
+          reviewedAt
         });
       });
 

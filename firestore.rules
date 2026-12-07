@@ -51,6 +51,23 @@ rules_version = '2';
 //     - status: string (required, must equal 'verified')
 //     - reviewedAt: timestamp (required, must equal request.time)
 //
+// Collection: corrections/{correctionId}
+// Document ID: 64-character lowercase SHA-256 hex digest matching documents/{docId}.
+// Lifecycle: Immutable audit log of historian review submissions.
+//            Read restricted to staff roles via hasStaffRole() ('historian',
+//            'museum', or 'admin'); create restricted to hasHistorianRole()
+//            ('historian' or 'admin'); update and delete denied.
+// Fields on create:
+//   - docId: string (required, must equal correctionId)
+//   - reviewerUid: string (required, must equal request.auth.uid)
+//   - reviewerEmail: string (required, <= 320 chars)
+//   - originalAiOutput: map (required, <= 10 keys, optional bounded strings)
+//   - historianEdits: map (required, <= 10 keys, optional bounded strings)
+//   - highlightedFields: list (required, <= 10 string items <= 100 chars each)
+//   - diffTranscript: string (required, <= 150000 chars)
+//   - editedFieldCount: int (required, 0 <= editedFieldCount <= 5)
+//   - reviewedAt: timestamp (required, must equal request.time)
+//
 // ===============================================================
 
 service cloud.firestore {
@@ -88,9 +105,33 @@ service cloud.firestore {
       return isAuthenticated() && (hasHistorianClaim() || hasHistorianUserDoc());
     }
 
+    // Check Firebase Auth custom claims for staff authority (historian, museum, or admin)
+    function hasStaffClaim() {
+      return request.auth.token.get('role', '') in ['historian', 'museum', 'admin'] ||
+             request.auth.token.get('historian', false) == true ||
+             request.auth.token.get('museum', false) == true ||
+             request.auth.token.get('admin', false) == true;
+    }
+
+    // Fallback role lookup in server-managed users/{uid} document for any staff role
+    function hasStaffUserDoc() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in ['historian', 'museum', 'admin'];
+    }
+
+    // Verify caller holds historian, museum, or admin role via trusted claims or user doc
+    function hasStaffRole() {
+      return isAuthenticated() && (hasStaffClaim() || hasStaffUserDoc());
+    }
+
     // Validate required top-level fields exist on the resulting document
     function hasRequiredFields(fields) {
       return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate the resulting document contains only allowed top-level fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
     }
 
     // Validate an optional string key inside a map
@@ -123,6 +164,11 @@ service cloud.firestore {
     // Domain Validators
     // ===============================================================
 
+    // Validate SHA-256 lowercase hex document ID format
+    function isValidDocId(docId) {
+      return docId.size() == 64 && docId.matches('^[0-9a-f]{64}$');
+    }
+
     // Validate AI / historian paleographic analysis payload map
     function isValidAnalysisOutput(output) {
       return output is map &&
@@ -139,15 +185,25 @@ service cloud.firestore {
              isOptionalAccuracyInMap(output, 'overallAccuracy');
     }
 
+    // Validate editable paleographic text fields map (max 10 keys)
+    function isValidEditableFieldMap(mapData) {
+      return mapData is map &&
+             mapData.size() <= 10 &&
+             isOptionalStringInMap(mapData, 'script', 200) &&
+             isOptionalStringInMap(mapData, 'era', 200) &&
+             isOptionalStringInMap(mapData, 'summary', 10000) &&
+             isOptionalStringInMap(mapData, 'transcript', 100000) &&
+             isOptionalStringInMap(mapData, 'modernMarathi', 100000);
+    }
+
+    // Validate originalAiOutput snapshot map in audit corrections
+    function isValidOriginalAiOutput(orig) {
+      return isValidEditableFieldMap(orig);
+    }
+
     // Validate historianEdits diff map
     function isValidHistorianEdits(edits) {
-      return edits is map &&
-             edits.size() <= 10 &&
-             isOptionalStringInMap(edits, 'script', 200) &&
-             isOptionalStringInMap(edits, 'era', 200) &&
-             isOptionalStringInMap(edits, 'summary', 10000) &&
-             isOptionalStringInMap(edits, 'transcript', 100000) &&
-             isOptionalStringInMap(edits, 'modernMarathi', 100000);
+      return isValidEditableFieldMap(edits);
     }
 
     // Validate highlightedFields list (max 10 field name strings)
@@ -200,6 +256,29 @@ service cloud.firestore {
              isValidHighlightedFields(after.highlightedFields);
     }
 
+    // Validate immutable correction audit record creation
+    function isValidCorrectionCreate(correctionId) {
+      let data = request.resource.data;
+      let requiredKeys = [
+        'docId', 'reviewerUid', 'reviewerEmail', 'originalAiOutput',
+        'historianEdits', 'highlightedFields', 'diffTranscript',
+        'editedFieldCount', 'reviewedAt'
+      ];
+      return isValidDocId(correctionId) &&
+             hasOnlyAllowedFields(requiredKeys) &&
+             hasRequiredFields(requiredKeys) &&
+             data.docId is string && data.docId == correctionId &&
+             data.reviewerUid is string && data.reviewerUid == request.auth.uid &&
+             data.reviewerEmail is string && data.reviewerEmail.size() <= 320 &&
+             isValidOriginalAiOutput(data.originalAiOutput) &&
+             isValidHistorianEdits(data.historianEdits) &&
+             isValidHighlightedFields(data.highlightedFields) &&
+             data.diffTranscript is string && data.diffTranscript.size() <= 150000 &&
+             data.editedFieldCount is int &&
+             data.editedFieldCount >= 0 && data.editedFieldCount <= 5 &&
+             data.reviewedAt is timestamp && data.reviewedAt == request.time;
+    }
+
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -217,6 +296,13 @@ service cloud.firestore {
       allow update: if isValidSearchCountIncrement() ||
                        (hasHistorianRole() && isValidHistorianVerification());
       allow delete: if false;
+    }
+
+    // Immutable historian verification audit logs (staff read, historian create only)
+    match /corrections/{correctionId} {
+      allow read: if hasStaffRole();
+      allow create: if hasHistorianRole() && isValidCorrectionCreate(correctionId);
+      allow update, delete: if false;
     }
 
     // Default-deny catch-all for all other collections and subcollections
