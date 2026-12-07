@@ -2,16 +2,17 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
-    // Public read & bounded image upload for deduplicated SHA-256 manuscript scans
+    // Public read & write-once image upload for deduplicated SHA-256 manuscript scans
+    // (updates and deletes denied to prevent overwriting existing scans)
     match /manuscripts/{hash}/{fileName} {
       allow read: if hash.matches('^[0-9a-f]{64}$');
-      allow create, update: if hash.matches('^[0-9a-f]{64}$')
+      allow create: if hash.matches('^[0-9a-f]{64}$')
         && fileName in ['scan.jpg', 'thumb.jpg']
         && request.resource != null
         && request.resource.size > 0
         && request.resource.size <= 5 * 1024 * 1024
         && request.resource.contentType in ['image/jpeg', 'image/png', 'image/webp'];
-      allow delete: if false;
+      allow update, delete: if false;
     }
 
     match /{allPaths=**} {

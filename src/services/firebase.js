@@ -10,8 +10,6 @@ import {
   getDoc,
   getFirestore,
   increment,
-  runTransaction,
-  serverTimestamp,
   updateDoc
 } from "firebase/firestore";
 import { ANALYSIS_VERSION } from "./gemini";
@@ -116,41 +114,4 @@ export async function checkExistingHash(hash) {
     console.error("Firestore cache check failed:", err);
     return null;
   }
-}
-
-export async function saveDocument(geminiResult, role, hash, imageThumb, imageUrl = null) {
-  const docRef = doc(db, "documents", hash);
-  await runTransaction(db, async (transaction) => {
-    const existing = await transaction.get(docRef);
-    if (existing.exists()) {
-      const data = existing.data();
-      const isVerified = data.status === "verified" || data.editedOnce === true;
-      const hasCurrentOrNewer = typeof data.analysis_version === "number" && data.analysis_version >= ANALYSIS_VERSION;
-      if (isVerified || hasCurrentOrNewer) {
-        return;
-      }
-
-      transaction.update(docRef, {
-        analysis_version: ANALYSIS_VERSION,
-        ai_output: geminiResult,
-        image_thumb: imageThumb || data.image_thumb || null,
-        imageUrl: imageUrl || data.imageUrl || null,
-        timestamp: serverTimestamp()
-      });
-      return;
-    }
-
-    transaction.set(docRef, {
-      searchCount: 1,
-      status: "pending",
-      priority_score: 80,
-      analysis_version: ANALYSIS_VERSION,
-      uploaded_by_role: role,
-      ai_output: geminiResult,
-      historian_output: null,
-      image_thumb: imageThumb || null,
-      imageUrl: imageUrl || null,
-      timestamp: serverTimestamp()
-    });
-  });
 }

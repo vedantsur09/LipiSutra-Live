@@ -161,10 +161,13 @@ Visit `http://localhost:5173` in your browser.
 
 | Command | Description |
 |---|---|
-| `npm run dev` | Start local dev server with HMR |
+| `npm run dev` | Start local dev server with HMR and `/api/*` middleware |
+| `npm start` | Start production Node API server (`server.js`) |
 | `npm run build` | Create production build in `/dist` |
 | `npm run preview` | Preview the production build locally |
 | `npm run lint` | Run ESLint checks |
+| `npm test` | Run unit, rate-limiter, and API proxy smoke tests |
+| `npm run test:rules` | Run Firestore security rules tests (requires Firestore Emulator) |
 
 ---
 
