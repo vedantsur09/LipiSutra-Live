@@ -41,33 +41,29 @@ docker compose version
 
 You need accounts and API keys for the following services. All have **free tiers** that are sufficient to run LipiSutra.
 
-### 1. Google AI Studio (Gemini)
+### 1. Google AI Studio (Gemini — Server-Side Only)
 
 - Go to: https://aistudio.google.com/app/apikey
 - Create an API key
-- Used for: Gemini 1.5 Pro — core OCR, translation, and reconstruction
+- Used by `/api/analyze` and `/api/translate` (never exposed in the client bundle)
 - Free tier: Yes
 
 ```env
-VITE_GEMINI_KEY=your_key_here
+GEMINI_API_KEY=your_key_here
+# Optional model override (defaults to gemini-2.5-flash with gemini-2.5-flash-lite fallback)
+# GEMINI_MODEL=gemini-2.5-flash
 ```
 
-### 2. Google Cloud Platform
+### 2. Google Cloud Platform (Maps JavaScript API)
 
 - Go to: https://console.cloud.google.com/
-- Create a project and enable the following APIs:
-  - Cloud Vision API
-  - Cloud Translation API
-  - Cloud Text-to-Speech API
-  - Maps JavaScript API
+- Create a project and enable **Maps JavaScript API**
 - Go to **APIs & Services → Credentials → Create API Key**
-- Free tier: All four APIs have a generous free tier
+- Restrict the key by **HTTP referrer** (e.g., `http://localhost:5173/*`, `https://your-domain/*`) and API scope (**Maps JavaScript API** only)
 
 ```env
-VITE_GOOGLE_KEY=your_key_here
+VITE_MAPS_KEY=your_key_here
 ```
-
-> 💡 Tip: You can use the same key for all four GCP APIs if you enable them all in the same project.
 
 ### 3. Firebase
 
@@ -104,15 +100,15 @@ Full `.env` template:
 
 ```env
 # ──────────────────────────────────────
-# Gemini AI (Google AI Studio)
+# Gemini AI (Server-only; never prefix with VITE_)
 # ──────────────────────────────────────
-VITE_GEMINI_KEY=
+GEMINI_API_KEY=
+# GEMINI_MODEL=gemini-2.5-flash
 
 # ──────────────────────────────────────
-# Google Cloud APIs
-# (Vision, Translation, TTS, Maps)
+# Google Maps JavaScript API (HTTP-referrer restricted)
 # ──────────────────────────────────────
-VITE_GOOGLE_KEY=
+VITE_MAPS_KEY=
 
 # ──────────────────────────────────────
 # Firebase Configuration
@@ -230,11 +226,12 @@ Once running, verify these features work:
 - Check for billing account — Maps API requires one (even on free tier)
 
 ### Docker port conflict
-- Change the host port in `docker-compose.yml`: `"3001:80"` if port 3000 is in use
+- Change the host port in `docker-compose.yml`: `"3001:8080"` if port 3000 is in use
 
 ### Vite build fails in Docker
-- Ensure your `.env` file exists before building
+- Ensure your `.env` file exists before building (Compose interpolates `VITE_*` build args from `.env`, and passes `GEMINI_API_KEY` to the internal `api` service)
 - Check that all `VITE_` prefixed variables are set
+- `docker compose up --build` starts both the `api` service (`server.js` on internal port 3001) and the Nginx frontend container (proxying `/api/*` to `http://api:3001`) so the full stack works end-to-end.
 
 ---
 
@@ -245,9 +242,8 @@ Key dependencies (see `package.json` for full list):
 | Package | Purpose |
 |---|---|
 | `react` | UI framework |
-| `vite` | Build tool and dev server |
+| `vite` | Build tool and dev server (including `/api/*` dev proxy) |
 | `firebase` | Firestore + Auth integration |
-| `@google/generative-ai` | Gemini AI SDK |
 
 ---
 

@@ -1,0 +1,291 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following Cloud Firestore structures
+// for LipiSutra-Live:
+//
+// Collection: users/{userId}
+// Document ID: Firebase Auth UID (string)
+// Fields:
+//   - role: string (optional fallback role: 'historian' | 'admin')
+//   - All client writes (create, update, delete) and list queries are denied;
+//     user role documents must be provisioned via Firebase Admin SDK / Console.
+//
+// Collection: documents/{docId}
+// Document ID: 64-character lowercase SHA-256 hex digest of the base64 image
+//              (enforced on create via ^[0-9a-f]{64}$).
+// Fields on create (written by saveDocument):
+//   - searchCount: int (required, must equal 1)
+//   - status: string (required, must equal 'pending')
+//   - priority_score: int (required, 0 <= priority_score <= 100, immutable)
+//   - analysis_version: int (required, 1 <= analysis_version <= 1000, immutable)
+//   - uploaded_by_role: string (required, must equal 'public', immutable)
+//   - ai_output: map (required, <= 20 keys, immutable)
+//       - script: string (optional, <= 200 chars)
+//       - inferredScript: string (optional, <= 200 chars)
+//       - era: string (optional, <= 200 chars)
+//       - summary: string (optional, <= 10000 chars)
+//       - transcript: string (optional, <= 100000 chars)
+//       - modernMarathi: string (optional, <= 100000 chars)
+//       - aiPredictions: list (optional, <= 500 items)
+//       - reconstructionNeeded: list (optional, <= 500 items)
+//       - locations: list (optional, <= 100 items)
+//       - overallAccuracy: string (<= 50 chars) | number (0..100) | null (optional)
+//   - historian_output: null on create; map (<= 20 keys) on historian verification
+//   - image_thumb: string (<= 300000 chars) | null (required key, immutable)
+//   - timestamp: timestamp (required, must equal request.time, immutable)
+//
+// Fields modified/added on update:
+//   Branch 1 (Public cache-hit counter increment):
+//     - searchCount: int (must be 1 if absent on legacy docs, or resource.data.searchCount + 1)
+//   Branch 2 (Authenticated historian verification, single-edit lock):
+//     - historian_output: map (required, <= 20 keys, same field constraints as ai_output)
+//     - historianEdits: map (required, <= 10 keys)
+//     - highlightedFields: list (required, <= 10 string items <= 100 chars each)
+//     - editedOnce: bool (required, must equal true)
+//     - status: string (required, must equal 'verified')
+//     - reviewedAt: timestamp (required, must equal request.time)
+//   Branch 3 (Public re-analysis upgrade on pending unverified docs):
+//     - analysis_version: int (must strictly increase: > current version and <= 1000)
+//     - ai_output: map (required, <= 20 keys, validated via isValidAnalysisOutput)
+//     - image_thumb: string (<= 300000 chars) | null (required)
+//     - timestamp: timestamp (required, must equal request.time)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the caller is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the caller owns the user-scoped document
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Check Firebase Auth custom claims for historian or admin authority
+    function hasHistorianClaim() {
+      return request.auth.token.get('role', '') in ['historian', 'admin'] ||
+             request.auth.token.get('historian', false) == true ||
+             request.auth.token.get('admin', false) == true;
+    }
+
+    // Fallback role lookup in server-managed users/{uid} document
+    function hasHistorianUserDoc() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in ['historian', 'admin'];
+    }
+
+    // Verify caller holds historian or admin role via trusted claims or user doc
+    function hasHistorianRole() {
+      return isAuthenticated() && (hasHistorianClaim() || hasHistorianUserDoc());
+    }
+
+    // Validate required top-level fields exist on the resulting document
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate the resulting document contains only allowed top-level fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate an optional string key inside a map
+    function isOptionalStringInMap(mapData, key, maxLen) {
+      return !(key in mapData) ||
+             (mapData[key] is string && mapData[key].size() <= maxLen);
+    }
+
+    // Validate an optional list key inside a map
+    function isOptionalListInMap(mapData, key, maxLen) {
+      return !(key in mapData) ||
+             (mapData[key] is list && mapData[key].size() <= maxLen);
+    }
+
+    // Validate optional overallAccuracy (string like "85%", numeric 0..100, or null)
+    function isOptionalAccuracyInMap(mapData, key) {
+      return !(key in mapData) ||
+             mapData[key] == null ||
+             (mapData[key] is string && mapData[key].size() <= 50) ||
+             (mapData[key] is number && mapData[key] >= 0 && mapData[key] <= 100);
+    }
+
+    // Validate an element of a bounded list is a string within maxLen if present
+    function isListElementString(listData, idx, maxLen) {
+      return listData.size() <= idx ||
+             (listData[idx] is string && listData[idx].size() <= maxLen);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    // Validate SHA-256 lowercase hex document ID format
+    function isValidDocId(docId) {
+      return docId.size() == 64 && docId.matches('^[0-9a-f]{64}$');
+    }
+
+    // Validate AI / historian paleographic analysis payload map
+    function isValidAnalysisOutput(output) {
+      return output is map &&
+             output.size() <= 20 &&
+             isOptionalStringInMap(output, 'script', 200) &&
+             isOptionalStringInMap(output, 'inferredScript', 200) &&
+             isOptionalStringInMap(output, 'era', 200) &&
+             isOptionalStringInMap(output, 'summary', 10000) &&
+             isOptionalStringInMap(output, 'transcript', 100000) &&
+             isOptionalStringInMap(output, 'modernMarathi', 100000) &&
+             isOptionalListInMap(output, 'aiPredictions', 500) &&
+             isOptionalListInMap(output, 'reconstructionNeeded', 500) &&
+             isOptionalListInMap(output, 'locations', 100) &&
+             isOptionalAccuracyInMap(output, 'overallAccuracy');
+    }
+
+    // Validate historianEdits diff map
+    function isValidHistorianEdits(edits) {
+      return edits is map &&
+             edits.size() <= 10 &&
+             isOptionalStringInMap(edits, 'script', 200) &&
+             isOptionalStringInMap(edits, 'era', 200) &&
+             isOptionalStringInMap(edits, 'summary', 10000) &&
+             isOptionalStringInMap(edits, 'transcript', 100000) &&
+             isOptionalStringInMap(edits, 'modernMarathi', 100000);
+    }
+
+    // Validate highlightedFields list (max 10 field name strings)
+    function isValidHighlightedFields(fields) {
+      return fields is list &&
+             fields.size() <= 10 &&
+             isListElementString(fields, 0, 100) &&
+             isListElementString(fields, 1, 100) &&
+             isListElementString(fields, 2, 100) &&
+             isListElementString(fields, 3, 100) &&
+             isListElementString(fields, 4, 100) &&
+             isListElementString(fields, 5, 100) &&
+             isListElementString(fields, 6, 100) &&
+             isListElementString(fields, 7, 100) &&
+             isListElementString(fields, 8, 100) &&
+             isListElementString(fields, 9, 100);
+    }
+
+    // Validate new document creation from public upload pipeline (saveDocument)
+    function isValidDocumentCreate(docId) {
+      let data = request.resource.data;
+      let requiredKeys = [
+        'searchCount', 'status', 'priority_score', 'analysis_version',
+        'uploaded_by_role', 'ai_output', 'historian_output',
+        'image_thumb', 'timestamp'
+      ];
+      return isValidDocId(docId) &&
+             hasOnlyAllowedFields(requiredKeys) &&
+             hasRequiredFields(requiredKeys) &&
+             data.searchCount is int && data.searchCount == 1 &&
+             data.status is string && data.status == 'pending' &&
+             data.priority_score is int &&
+             data.priority_score >= 0 && data.priority_score <= 100 &&
+             data.analysis_version is int &&
+             data.analysis_version >= 1 && data.analysis_version <= 1000 &&
+             data.uploaded_by_role is string && data.uploaded_by_role == 'public' &&
+             data.historian_output == null &&
+             (data.image_thumb == null ||
+               (data.image_thumb is string && data.image_thumb.size() <= 300000)) &&
+             data.timestamp is timestamp && data.timestamp == request.time &&
+             isValidAnalysisOutput(data.ai_output);
+    }
+
+    // Update Branch 1: Public cache-hit atomic searchCount increment (+1 only)
+    function isValidSearchCountIncrement() {
+      let before = resource.data;
+      let after = request.resource.data;
+      return after.diff(before).affectedKeys().hasOnly(['searchCount']) &&
+             'searchCount' in after &&
+             after.searchCount is int &&
+             (
+               (!('searchCount' in before) && after.searchCount == 1) ||
+               ('searchCount' in before && before.searchCount is int &&
+                after.searchCount == before.searchCount + 1)
+             );
+    }
+
+    // Update Branch 2: Authenticated historian verification (one-time transition)
+    function isValidHistorianVerification() {
+      let before = resource.data;
+      let after = request.resource.data;
+      let allowedUpdateKeys = [
+        'historian_output', 'historianEdits', 'highlightedFields',
+        'editedOnce', 'status', 'reviewedAt'
+      ];
+      return before.get('editedOnce', false) != true &&
+             before.get('status', '') != 'verified' &&
+             after.diff(before).affectedKeys().hasOnly(allowedUpdateKeys) &&
+             hasRequiredFields(allowedUpdateKeys) &&
+             after.editedOnce is bool && after.editedOnce == true &&
+             after.status is string && after.status == 'verified' &&
+             after.reviewedAt is timestamp && after.reviewedAt == request.time &&
+             isValidAnalysisOutput(after.historian_output) &&
+             isValidHistorianEdits(after.historianEdits) &&
+             isValidHighlightedFields(after.highlightedFields);
+    }
+
+    // Update Branch 3: Public re-analysis upgrade on unverified pending docs
+    function isValidReanalysisUpgrade() {
+      let before = resource.data;
+      let after = request.resource.data;
+      let allowedUpgradeKeys = [
+        'analysis_version', 'ai_output', 'image_thumb', 'timestamp'
+      ];
+      let prevVersion = before.get('analysis_version', 0);
+      return before.get('editedOnce', false) != true &&
+             before.get('status', '') == 'pending' &&
+             after.diff(before).affectedKeys().hasOnly(allowedUpgradeKeys) &&
+             hasRequiredFields(allowedUpgradeKeys) &&
+             after.analysis_version is int &&
+             (
+               (prevVersion == null && after.analysis_version >= 1) ||
+               ((prevVersion is int || prevVersion is float) &&
+                after.analysis_version > prevVersion)
+             ) &&
+             after.analysis_version <= 1000 &&
+             after.timestamp is timestamp && after.timestamp == request.time &&
+             isValidAnalysisOutput(after.ai_output) &&
+             (after.image_thumb == null ||
+               (after.image_thumb is string && after.image_thumb.size() <= 300000));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // User role records (read-only self-lookup; writes locked to server/Admin SDK)
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list, create, update, delete: if false;
+    }
+
+    // Manuscript analysis records (public read & hash-keyed create, bounded updates)
+    match /documents/{docId} {
+      allow read: if true;
+      allow create: if isValidDocumentCreate(docId);
+      allow update: if isValidSearchCountIncrement() ||
+                       isValidReanalysisUpgrade() ||
+                       (hasHistorianRole() && isValidHistorianVerification());
+      allow delete: if false;
+    }
+
+    // Default-deny catch-all for all other collections and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

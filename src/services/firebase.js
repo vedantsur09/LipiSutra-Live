@@ -1,7 +1,18 @@
 import { initializeApp } from "firebase/app";
 import {
-  getFirestore, collection, addDoc, serverTimestamp,
-  query, orderBy, limit, getDocs, setDoc, doc, getDoc, updateDoc, increment
+  getAuth,
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signOut
+} from "firebase/auth";
+import {
+  doc,
+  getDoc,
+  getFirestore,
+  increment,
+  runTransaction,
+  serverTimestamp,
+  updateDoc
 } from "firebase/firestore";
 import { ANALYSIS_VERSION } from "./gemini";
 import { toResult } from "../utils/documents";
@@ -17,39 +28,120 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
+export const auth = getAuth(app);
+
+const VALID_ROLES = new Set(["historian", "museum", "admin"]);
+
+function normalizeRole(claims, userDocData) {
+  if (claims?.role === "admin" || claims?.admin === true) return "admin";
+  if (claims?.role === "museum" || claims?.museum === true) return "museum";
+  if (claims?.role === "historian" || claims?.historian === true) return "historian";
+  const docRole = userDocData?.role;
+  return VALID_ROLES.has(docRole) ? docRole : null;
+}
+
+export async function resolveUserRole(user) {
+  if (!user) return null;
+  const tokenResult = await user.getIdTokenResult();
+  const claimRole = normalizeRole(tokenResult?.claims, null);
+  if (claimRole) return claimRole;
+
+  try {
+    const userSnap = await getDoc(doc(db, "users", user.uid));
+    if (userSnap.exists()) {
+      return normalizeRole(null, userSnap.data());
+    }
+  } catch (err) {
+    console.warn("Could not read user role document:", err.message);
+  }
+  return null;
+}
+
+export function hasViewAccess(role, targetView) {
+  if (targetView === "public") return true;
+  if (targetView === "historian") return role === "historian" || role === "admin";
+  if (targetView === "museum") return role === "museum" || role === "admin";
+  return false;
+}
+
+export async function signInWithEmail(email, password) {
+  const credential = await signInWithEmailAndPassword(auth, email, password);
+  const role = await resolveUserRole(credential.user);
+  return { user: credential.user, role };
+}
+
+export async function signOutUser() {
+  await signOut(auth);
+}
+
+export function subscribeToAuthState(callback) {
+  let seq = 0;
+  return onAuthStateChanged(auth, async (user) => {
+    const currentSeq = ++seq;
+    if (!user) {
+      callback({ user: null, role: null, loading: false });
+      return;
+    }
+
+    let role = null;
+    try {
+      role = await resolveUserRole(user);
+    } catch (err) {
+      console.error("Failed to resolve user role:", err);
+    }
+
+    if (currentSeq === seq) {
+      callback({ user, role, loading: false });
+    }
+  });
+}
 
 // Returns a stored result for this image, or null when it must be (re-)analysed.
 // Historian-verified records always win; unverified AI results are reused only
 // if they were produced by the current prompts.
 export async function checkExistingHash(hash) {
-  console.log('>>> [CACHE_CHECK] checkExistingHash Initiated for hash:', hash);
   try {
     const docSnap = await getDoc(doc(db, "documents", hash));
-    if (docSnap.exists()) {
-      const data = docSnap.data();
-      console.log('>>> [CACHE_CHECK] HIT! Found existing document, status:', data.status);
-      const isVerified = data.status === 'verified' || data.editedOnce === true;
-      if (isVerified || data.analysis_version === ANALYSIS_VERSION) {
-        updateDoc(docSnap.ref, { searchCount: increment(1) })
-          .catch(e => console.warn("searchCount increment failed", e));
-        return toResult(data);
-      }
-      console.log('>>> [CACHE_CHECK] Stored AI result is from older prompts, re-analysing.');
-      return null;
+    if (!docSnap.exists()) return null;
+
+    const data = docSnap.data();
+    const isVerified = data.status === "verified" || data.editedOnce === true;
+    if (isVerified || data.analysis_version === ANALYSIS_VERSION) {
+      updateDoc(docSnap.ref, { searchCount: increment(1) })
+        .catch((e) => console.warn("searchCount increment failed:", e.message));
+      return toResult(data);
     }
-    console.log('>>> [CACHE_CHECK] MISS! Document does not exist in Firebase.');
+    return null;
   } catch (err) {
-    console.error(">>> [CACHE_CHECK] Fatal Error:", err.message);
+    console.error("Firestore cache check failed:", err);
+    return null;
   }
-  return null;
 }
 
 export async function saveDocument(geminiResult, role, hash, imageThumb) {
-  console.log('>>> [SAVE_DOC] saveDocument Initiated for hash:', hash);
-  try {
-    await setDoc(doc(db, "documents", hash), {
+  const docRef = doc(db, "documents", hash);
+  await runTransaction(db, async (transaction) => {
+    const existing = await transaction.get(docRef);
+    if (existing.exists()) {
+      const data = existing.data();
+      const isVerified = data.status === "verified" || data.editedOnce === true;
+      const hasCurrentOrNewer = typeof data.analysis_version === "number" && data.analysis_version >= ANALYSIS_VERSION;
+      if (isVerified || hasCurrentOrNewer) {
+        return;
+      }
+
+      transaction.update(docRef, {
+        analysis_version: ANALYSIS_VERSION,
+        ai_output: geminiResult,
+        image_thumb: imageThumb || data.image_thumb || null,
+        timestamp: serverTimestamp()
+      });
+      return;
+    }
+
+    transaction.set(docRef, {
       searchCount: 1,
-      status: 'pending',
+      status: "pending",
       priority_score: 80,
       analysis_version: ANALYSIS_VERSION,
       uploaded_by_role: role,
@@ -58,31 +150,5 @@ export async function saveDocument(geminiResult, role, hash, imageThumb) {
       image_thumb: imageThumb || null,
       timestamp: serverTimestamp()
     });
-    console.log('>>> [SAVE_DOC] SUCCESS: Wrote to Firestore successfully.');
-  } catch (err) {
-    console.error(">>> [SAVE_DOC ERROR] Firestore Rejected the Save! Error Details:", err.code, err.message);
-  }
-}
-
-export async function getRecentDocuments(max = 20) {
-  try {
-    const q = query(collection(db, "documents"), orderBy("timestamp", "desc"), limit(max));
-    const snapshot = await getDocs(q);
-    return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-  } catch (err) {
-    console.error("Fetch failed:", err);
-    return [];
-  }
-}
-
-export async function saveCorrection(correction) {
-  try {
-    return await addDoc(collection(db, "corrections"), {
-      ...correction,
-      savedByRole: "historian",
-      timestamp: serverTimestamp()
-    });
-  } catch (err) {
-    console.log("Correction save failed:", err.message);
-  }
+  });
 }

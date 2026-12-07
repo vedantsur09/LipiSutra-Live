@@ -1,27 +1,54 @@
-version: "3.9"
-
 services:
-  lipisutra:
+  api:
     build:
       context: .
       dockerfile: Dockerfile
-      target: production
-    container_name: lipisutra_app
-    ports:
-      - "3000:80"
-    environment:
-      - NODE_ENV=production
+      target: api
+    container_name: lipisutra_api
     env_file:
       - .env
+    environment:
+      - NODE_ENV=production
+      - PORT=3001
+    user: "node"
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:80/"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/healthz"]
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
 
-  # Optional: Dev mode with hot-reload
+  lipisutra:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+      args:
+        VITE_MAPS_KEY: ${VITE_MAPS_KEY:-}
+        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY:-}
+        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN:-}
+        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID:-}
+        VITE_FIREBASE_STORAGE_BUCKET: ${VITE_FIREBASE_STORAGE_BUCKET:-}
+        VITE_FIREBASE_MESSAGING_SENDER_ID: ${VITE_FIREBASE_MESSAGING_SENDER_ID:-}
+        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
+    container_name: lipisutra_app
+    ports:
+      - "3000:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      - NODE_ENV=production
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # Optional: Dev mode with hot-reload and /api/* Gemini proxy middleware
   lipisutra_dev:
     build:
       context: .

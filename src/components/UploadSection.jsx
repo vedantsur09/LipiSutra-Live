@@ -15,16 +15,23 @@ const EXPECTED_DURATION_MS = 45000;
 const MESSAGE_INTERVAL_MS = 6000;
 
 async function generateHash(message) {
-  console.log('>>> [HASH] generateHash Initiated');
   const msgUint8 = new TextEncoder().encode(message);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', msgUint8);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", msgUint8);
   const hashArray = Array.from(new Uint8Array(hashBuffer));
-  const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-  console.log('>>> [HASH] Generated Strict Hash String:', hashHex);
-  return hashHex;
+  return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export default function UploadSection({ image, base64, mimeType, loading, setLoading, onResult, onReset, theme }) {
+export default function UploadSection({
+  image,
+  base64,
+  mimeType,
+  loading,
+  setLoading,
+  onResult,
+  onReset,
+  onError,
+  theme
+}) {
   const [progress, setProgress] = useState(0);
   const [messageIndex, setMessageIndex] = useState(0);
   // Identifies the latest analysis so a result arriving after a reset is ignored
@@ -47,29 +54,37 @@ export default function UploadSection({ image, base64, mimeType, loading, setLoa
 
     const requestId = ++requestIdRef.current;
     const isCurrent = () => requestId === requestIdRef.current;
+    onError?.("");
     setLoading(true);
     setProgress(0);
     setMessageIndex(0);
 
     try {
-      console.log(">>> [PIPELINE] Starting Analysis...");
-      const hash = await generateHash(base64);
+      const [hash, thumbnail] = await Promise.all([
+        generateHash(base64),
+        createThumbnail(image)
+      ]);
+      if (!isCurrent()) return;
+
       const cachedData = await checkExistingHash(hash);
+      if (!isCurrent()) return;
 
       if (cachedData) {
-        console.log('>>> [PIPELINE] Intercepted! Bypassing Gemini and rendering cache immediately.');
-        if (isCurrent()) onResult(cachedData);
+        onResult(cachedData);
         return;
       }
 
-      console.log(">>> [PIPELINE] No Cache Found. Calling Gemini API.");
       const geminiResult = await analyzeDocument(base64, mimeType);
-      if (isCurrent()) onResult(geminiResult);
-      const thumbnail = await createThumbnail(image);
-      saveDocument(geminiResult, "public", hash, thumbnail).catch(e => console.warn("Firebase intercept failed", e));
+      if (!isCurrent()) return;
+
+      onResult(geminiResult);
+      saveDocument(geminiResult, "public", hash, thumbnail)
+        .catch((e) => console.warn("Failed to cache document in Firestore:", e.message));
     } catch (err) {
-      console.error(">>> [PIPELINE] Analysis failed:", err);
-      if (isCurrent()) alert("Error analyzing document: " + err.message);
+      console.error("Document analysis failed:", err);
+      if (isCurrent()) {
+        onError?.(err.message || "Error analyzing document. Please try again.");
+      }
     } finally {
       if (isCurrent()) {
         setProgress(100);
@@ -95,52 +110,43 @@ export default function UploadSection({ image, base64, mimeType, loading, setLoa
         {loading && (
           <div
             style={{
-              position: 'absolute',
+              position: "absolute",
               top: 0,
               left: 0,
               right: 0,
               bottom: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
               zIndex: 20,
               backgroundColor: `${theme.bg}D9`,
-              backdropFilter: 'blur(4px)',
-              borderRadius: '0.75rem' // tailwind rounded-xl is 0.75rem
+              backdropFilter: "blur(4px)",
+              borderRadius: "0.75rem"
             }}
           >
-            <style>
-              {`
-                @keyframes pulse-spin {
-                  0% { transform: rotate(0deg) scale(0.9); box-shadow: 0 0 0 0 ${theme.accent}66; }
-                  50% { transform: rotate(180deg) scale(1.1); box-shadow: 0 0 0 20px ${theme.accent}00; }
-                  100% { transform: rotate(360deg) scale(0.9); box-shadow: 0 0 0 0 ${theme.accent}00; }
-                }
-              `}
-            </style>
-
             <div
               style={{
-                width: '64px',
-                height: '64px',
+                "--pulse-accent": theme.accent,
+                width: "64px",
+                height: "64px",
                 border: `4px solid ${theme.accent}33`,
                 borderTopColor: theme.accent,
-                borderRadius: '50%',
-                marginBottom: '2rem',
-                animation: 'pulse-spin 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite'
+                borderRadius: "50%",
+                marginBottom: "2rem",
+                animation: "pulse-spin 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite"
               }}
             ></div>
 
             <div
               style={{
                 color: theme.accent,
-                fontSize: '1.25rem',
-                fontWeight: '600',
-                marginBottom: '1.5rem',
-                letterSpacing: '0.05em',
+                fontSize: "1.25rem",
+                fontWeight: "600",
+                marginBottom: "1.5rem",
+                letterSpacing: "0.05em",
                 textShadow: `0 2px 10px ${theme.accent}66`,
-                textAlign: 'center'
+                textAlign: "center"
               }}
             >
               {MESSAGES[messageIndex]}
@@ -148,31 +154,31 @@ export default function UploadSection({ image, base64, mimeType, loading, setLoa
 
             <div
               style={{
-                width: '75%',
-                maxWidth: '320px',
+                width: "75%",
+                maxWidth: "320px",
                 backgroundColor: theme.surface,
-                borderRadius: '9999px',
-                height: '8px',
-                overflow: 'hidden',
-                position: 'relative',
-                boxShadow: 'inset 0 1px 3px rgba(0,0,0,0.5)'
+                borderRadius: "9999px",
+                height: "8px",
+                overflow: "hidden",
+                position: "relative",
+                boxShadow: "inset 0 1px 3px rgba(0,0,0,0.5)"
               }}
             >
               <div
                 style={{
-                  position: 'absolute',
+                  position: "absolute",
                   top: 0,
                   left: 0,
                   width: `${progress}%`,
                   backgroundColor: theme.accent,
-                  height: '100%',
-                  transition: 'width 0.3s ease-out',
+                  height: "100%",
+                  transition: "width 0.3s ease-out",
                   boxShadow: `0 0 10px ${theme.accent}99`,
-                  borderRadius: '9999px'
+                  borderRadius: "9999px"
                 }}
               ></div>
             </div>
-            <div style={{ color: `${theme.accent}CC`, fontSize: '0.875rem', marginTop: '0.75rem', fontWeight: '500' }}>
+            <div style={{ color: `${theme.accent}CC`, fontSize: "0.875rem", marginTop: "0.75rem", fontWeight: "500" }}>
               {Math.round(progress)}%
             </div>
           </div>
@@ -181,12 +187,23 @@ export default function UploadSection({ image, base64, mimeType, loading, setLoa
 
       {/* CTA Analysis Button */}
       {!loading && (
-        <button onClick={handleAnalyze} disabled={!base64} className="mt-8 w-full px-8 py-4 rounded-xl font-black text-lg tracking-widest uppercase hover:-translate-y-1 transition-transform disabled:opacity-50 disabled:cursor-wait" style={{ backgroundColor: theme.accentGlow, color: theme.buttonText, boxShadow: theme.cardShadow }}>
-          ✨ Decode & Analyze Artifact
+        <button
+          type="button"
+          onClick={handleAnalyze}
+          disabled={!base64}
+          className="mt-8 w-full px-8 py-4 rounded-xl font-black text-lg tracking-widest uppercase hover:-translate-y-1 transition-transform disabled:opacity-50 disabled:cursor-wait"
+          style={{ backgroundColor: theme.accentGlow, color: theme.buttonText, boxShadow: theme.cardShadow }}
+        >
+          {base64 ? "✨ Decode & Analyze Artifact" : "Preparing Image..."}
         </button>
       )}
 
-      <button onClick={handleReset} className="mt-6 transition-colors uppercase tracking-widest text-xs font-semibold underline underline-offset-8" style={{ color: theme.subtext, textDecorationColor: theme.border }}>
+      <button
+        type="button"
+        onClick={handleReset}
+        className="mt-6 transition-colors uppercase tracking-widest text-xs font-semibold underline underline-offset-8"
+        style={{ color: theme.subtext, textDecorationColor: theme.border }}
+      >
         Upload a different document
       </button>
     </div>

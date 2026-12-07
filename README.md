@@ -81,17 +81,15 @@ SHA-256 Hash Check
 - **Firebase Auth** — Role-based access control
 - **SHA-256 Deduplication** — Client-side hashing before API calls
 
-### Google Ecosystem (7 Tools)
+### Google Ecosystem
 
 | Tool | Role in Pipeline |
 |---|---|
-| **Gemini 1.5 Pro** | Core multimodal OCR + contextual gap filling |
-| **Cloud Vision API** | Confidence scoring per word/glyph |
-| **Cloud Translation API** | Multilingual output (100+ languages) |
-| **Cloud Text-to-Speech** | Audio accessibility for visually impaired users |
+| **Gemini API (`gemini-2.5-flash` / `gemini-2.5-flash-lite`)** | Multimodal OCR, gap reconstruction & translation via server proxy (`/api/analyze`, `/api/translate`) |
+| **Web Speech API** | Client-side audio accessibility across English, Hindi, Gujarati, and Telugu |
 | **Google Maps JavaScript API** | Heritage site pinning from decoded place names |
-| **Firebase Firestore** | Document storage, RLHF correction database |
-| **Firebase Auth** | Role-based access control |
+| **Firebase Firestore** | Document storage, SHA-256 deduplication, verification workflow |
+| **Firebase Auth** | Email/Password authentication & role-based access control |
 
 ---
 
@@ -168,11 +166,12 @@ See [`SETUP.md`](SETUP.md) for detailed environment variable configuration and t
 Copy `.env.example` to `.env` and fill in your keys:
 
 ```env
-# Gemini AI
-VITE_GEMINI_KEY=your_gemini_api_key
+# Server-only (used by /api/* serverless functions and Vite dev middleware; NEVER prefix with VITE_)
+GEMINI_API_KEY=your_gemini_api_key
+# GEMINI_MODEL=gemini-2.5-flash
 
-# Google Cloud APIs
-VITE_GOOGLE_KEY=your_google_cloud_api_key
+# Client-safe (restrict by HTTP referrer in Google Cloud Console)
+VITE_MAPS_KEY=your_google_maps_api_key
 
 # Firebase Configuration
 VITE_FIREBASE_API_KEY=your_firebase_api_key
@@ -193,24 +192,37 @@ For full setup instructions and where to obtain each key, see [`SETUP.md`](SETUP
 
 ```
 LipiSutra/
+├── .github/
+│   └── workflows/
+│       └── ci.yml           # GitHub Actions CI pipeline
+├── api/                     # Server-side Gemini proxy routes (Vercel, Docker API, Vite dev)
+│   ├── _lib/                # Shared proxy rate-limit, validation & OCR pipeline
+│   ├── analyze.js           # POST /api/analyze
+│   └── translate.js         # POST /api/translate
+├── tests/                   # Node built-in unit & proxy smoke tests
 ├── public/                  # Static assets
 ├── src/
-│   ├── components/          # Reusable UI components
-│   ├── pages/               # Page-level components
-│   ├── services/            # API integration layer
-│   │   ├── gemini.js        # Gemini AI service
-│   │   ├── vision.js        # Cloud Vision API
-│   │   ├── translate.js     # Cloud Translation API
-│   │   ├── tts.js           # Text-to-Speech service
-│   │   └── firebase.js      # Firebase config & Firestore
-│   ├── hooks/               # Custom React hooks
-│   ├── utils/               # Utility functions (SHA-256, etc.)
+│   ├── components/          # Reusable UI components (AuthModal, PublicView, HistorianView, MuseumView, MapSection, etc.)
+│   ├── services/            # API & Firebase integration layer
+│   │   ├── geminiClient.js  # /api/* fetch client
+│   │   ├── gemini.js        # Document analysis client
+│   │   ├── translate.js     # Translation client
+│   │   ├── tts.js           # Web Speech API text-to-speech service
+│   │   └── firebase.js      # Firebase Auth & Firestore transactions
+│   ├── utils/               # Utility functions (diff, document normalization, image validation/compression)
 │   └── App.jsx              # Root component
+├── server.js                # Node HTTP server for /api/* and /healthz in Docker production
 ├── .env.example             # Environment variable template
+├── .dockerignore
 ├── .gitignore
-├── Dockerfile               # Docker image definition
-├── docker-compose.yml       # Multi-service Docker setup
+├── Dockerfile               # Multi-stage build (builder, non-root api, unprivileged Nginx)
+├── Dockerfile.dev           # Development container with Vite HMR
+├── docker-compose.yml       # Docker Compose configuration
+├── firebase.json            # Firestore rules & indexes configuration
+├── firestore.rules          # Cloud Firestore security rules
+├── firestore.indexes.json   # Firestore composite index definitions
 ├── nginx.conf               # Nginx config for production container
+├── nginx-security-headers.conf
 ├── index.html
 ├── package.json
 ├── vite.config.js
