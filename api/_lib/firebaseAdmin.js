@@ -123,7 +123,7 @@ export async function getCachedDocument(hash) {
   }
 }
 
-export async function persistAnalyzedDocument({ hash, geminiResult, imageThumb }) {
+export async function persistAnalyzedDocument({ hash, geminiResult, imageThumb, imageUrl = null }) {
   const db = getAdminFirestore();
   if (!db) return false;
 
@@ -143,6 +143,7 @@ export async function persistAnalyzedDocument({ hash, geminiResult, imageThumb }
           analysis_version: ANALYSIS_VERSION,
           ai_output: geminiResult,
           image_thumb: imageThumb || data.image_thumb || null,
+          imageUrl: imageUrl || data.imageUrl || null,
           timestamp: FieldValue.serverTimestamp()
         });
         return;
@@ -157,6 +158,7 @@ export async function persistAnalyzedDocument({ hash, geminiResult, imageThumb }
         ai_output: geminiResult,
         historian_output: null,
         image_thumb: imageThumb || null,
+        imageUrl: imageUrl || null,
         timestamp: FieldValue.serverTimestamp()
       });
     });

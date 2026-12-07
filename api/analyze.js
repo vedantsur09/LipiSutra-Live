@@ -28,6 +28,16 @@ function validateImageThumb(imageThumb) {
   return { valid: false, error: "Unsupported imageThumb URL format." };
 }
 
+function validateImageUrl(imageUrl) {
+  if (imageUrl === undefined || imageUrl === null || imageUrl === "") {
+    return { valid: true, value: null };
+  }
+  if (typeof imageUrl !== "string" || imageUrl.length > 2048 || !imageUrl.startsWith("https://")) {
+    return { valid: false, error: "Unsupported imageUrl format." };
+  }
+  return { valid: true, value: imageUrl };
+}
+
 export default async function handler(req, res) {
   const body = await prepareApiRequest(req, res, {
     maxBytes: ANALYZE_MAX_BYTES,
@@ -36,7 +46,7 @@ export default async function handler(req, res) {
   });
   if (!body) return;
 
-  const { base64Image, mimeType, imageThumb } = body;
+  const { base64Image, mimeType, imageThumb, imageUrl } = body;
 
   if (typeof mimeType !== "string" || !ALLOWED_MIME_TYPES.has(mimeType)) {
     sendJson(res, 400, { error: "Unsupported image format. Please use JPEG, PNG, or WebP." });
@@ -60,6 +70,12 @@ export default async function handler(req, res) {
     return;
   }
 
+  const urlCheck = validateImageUrl(imageUrl);
+  if (!urlCheck.valid) {
+    sendJson(res, 400, { error: urlCheck.error });
+    return;
+  }
+
   try {
     const hash = createHash("sha256").update(normalizedBase64).digest("hex");
     const cached = await getCachedDocument(hash);
@@ -72,7 +88,8 @@ export default async function handler(req, res) {
     const persisted = await persistAnalyzedDocument({
       hash,
       geminiResult,
-      imageThumb: thumbCheck.value
+      imageThumb: thumbCheck.value,
+      imageUrl: urlCheck.value
     });
 
     sendJson(res, 200, {

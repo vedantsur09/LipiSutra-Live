@@ -62,17 +62,27 @@ describe("document normalization utilities", () => {
     assert.equal(merged.summary, "Verified summary");
   });
 
-  it("normalizes queue and dashboard metadata", () => {
-    const doc = normalizeDocument("abc123", {
+  it("normalizes queue and dashboard metadata and prefers Storage URLs over legacy thumbnails", () => {
+    const legacy = normalizeDocument("abc123", {
       status: "verified",
       view_count: 7,
       image_thumb: "data:image/jpeg;base64,abc",
       ai_output: { script: "Devanagari", overallAccuracy: "91%" }
     });
-    assert.equal(doc.isVerified, true);
-    assert.equal(doc.searchCount, 7);
-    assert.equal(doc.imageSrc, "data:image/jpeg;base64,abc");
-    assert.equal(doc.script, "Devanagari");
+    assert.equal(legacy.isVerified, true);
+    assert.equal(legacy.searchCount, 7);
+    assert.equal(legacy.thumbSrc, "data:image/jpeg;base64,abc");
+    assert.equal(legacy.imageSrc, "data:image/jpeg;base64,abc");
+
+    const storageDoc = normalizeDocument("def456", {
+      status: "pending",
+      imageUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/scan.jpg",
+      image_thumb: "https://firebasestorage.googleapis.com/v0/b/test/o/thumb.jpg",
+      ai_output: { script: "Modi" }
+    });
+    assert.equal(storageDoc.thumbSrc, "https://firebasestorage.googleapis.com/v0/b/test/o/thumb.jpg");
+    assert.equal(storageDoc.imageSrc, "https://firebasestorage.googleapis.com/v0/b/test/o/scan.jpg");
+    assert.equal(storageDoc.imageUrl, "https://firebasestorage.googleapis.com/v0/b/test/o/scan.jpg");
   });
 });
 

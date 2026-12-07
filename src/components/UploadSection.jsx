@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { analyzeDocument } from "../services/gemini";
 import { saveDocument, checkExistingHash } from "../services/firebase";
+import { uploadManuscriptAssets } from "../services/storage";
 import { createThumbnail } from "../utils/images";
 
 const MESSAGES = [
@@ -74,7 +75,13 @@ export default function UploadSection({
         return;
       }
 
-      const geminiResult = await analyzeDocument(base64, mimeType, thumbnail);
+      const storageUrls = await uploadManuscriptAssets(hash, base64, mimeType, thumbnail);
+      if (!isCurrent()) return;
+
+      const effectiveThumb = storageUrls?.thumbUrl || thumbnail;
+      const effectiveImageUrl = storageUrls?.imageUrl || null;
+
+      const geminiResult = await analyzeDocument(base64, mimeType, effectiveThumb, effectiveImageUrl);
       if (!isCurrent()) return;
 
       const persistedServerSide = geminiResult?._persisted === true;
@@ -84,7 +91,7 @@ export default function UploadSection({
 
       onResult(cleanResult);
       if (!persistedServerSide) {
-        saveDocument(cleanResult, "public", hash, thumbnail)
+        saveDocument(cleanResult, "public", hash, effectiveThumb, effectiveImageUrl)
           .catch((e) => console.warn("Failed to cache document in Firestore:", e.message));
       }
     } catch (err) {
