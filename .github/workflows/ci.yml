@@ -22,10 +22,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js 20
+      - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Install dependencies
@@ -40,10 +40,10 @@ jobs:
       - name: Build production bundle
         run: npm run build
 
-      - name: Verify production bundle leaks no Gemini keys or direct endpoints
+      - name: Verify production bundle leaks no server secrets or direct Gemini endpoints
         run: |
-          if grep -rnE "GEMINI_API_KEY|VITE_GEMINI_KEY|VITE_VISION_KEY|generativelanguage\.googleapis\.com" dist/; then
-            echo "ERROR: Secret key or direct Gemini endpoint leaked into dist/"
+          if grep -rnE "GEMINI_API_KEY|VITE_GEMINI_KEY|VITE_VISION_KEY|FIREBASE_SERVICE_ACCOUNT_JSON|FIREBASE_PRIVATE_KEY|UPSTASH_REDIS_REST_TOKEN|firebase-admin|generativelanguage\.googleapis\.com" dist/; then
+            echo "ERROR: Server secret or direct Gemini endpoint leaked into dist/"
             exit 1
           fi
 
@@ -54,13 +54,47 @@ jobs:
             for (const file of ["package.json", "firebase.json", "firestore.indexes.json"]) {
               JSON.parse(fs.readFileSync(file, "utf8"));
             }
-            const rules = fs.readFileSync("firestore.rules", "utf8");
-            if (!rules.includes("rules_version") || !rules.includes("isValidReanalysisUpgrade")) {
-              throw new Error("firestore.rules validation failed");
+            const firestoreRules = fs.readFileSync("firestore.rules", "utf8");
+            for (const token of ["rules_version", "hasHistorianRole", "hasStaffRole", "match /corrections/{correctionId}"]) {
+              if (!firestoreRules.includes(token)) {
+                throw new Error(`firestore.rules missing expected rule: ${token}`);
+              }
+            }
+            const storageRules = fs.readFileSync("storage.rules", "utf8");
+            if (!storageRules.includes("rules_version") || !storageRules.includes("firebase.storage")) {
+              throw new Error("storage.rules validation failed");
             }
           '
 
-      - name: Build production and API Docker targets
+      - name: Build and verify production and API Docker targets
         run: |
           docker build --target api -t lipisutra-ci:api .
+          docker run --rm lipisutra-ci:api node -e "import('./api/_lib/firebaseAdmin.js').then(() => console.log('API runtime imports verified'))"
           docker build --target production -t lipisutra-ci:production .
+          docker run --rm lipisutra-ci:production nginx -t
+
+  firestore-rules:
+    name: Firestore Security Rules Emulator Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Java 21 for Firestore Emulator
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Firestore security rules tests against emulator
+        run: npx -y firebase-tools@latest emulators:exec --only firestore --project demo-lipisutra "npm run test:rules"

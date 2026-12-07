@@ -3,6 +3,7 @@ import { db } from "../services/firebase";
 import {
   collection,
   getCountFromServer,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -13,6 +14,7 @@ import { normalizeDocument, parseAccuracy } from "../utils/documents";
 
 const PULSE_DURATION_MS = 1500;
 const FEED_LIMIT = 50;
+const CORRECTIONS_EXPORT_LIMIT = 200;
 
 function useCountUp(target, duration = 1200) {
   const [value, setValue] = useState(0);
@@ -35,14 +37,18 @@ export default function MuseumView({ theme }) {
     totalDocs: 0,
     digitizedCount: 0,
     pendingCount: 0,
-    avgConfidence: 0
+    avgConfidence: 0,
+    correctionsCount: 0
   });
   const [pulseTotal, setPulseTotal] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportMessage, setExportMessage] = useState({ type: "", text: "" });
 
   const animTotal = useCountUp(stats.totalDocs);
   const animDigi = useCountUp(stats.digitizedCount);
   const animPend = useCountUp(stats.pendingCount);
   const animConf = useCountUp(stats.avgConfidence);
+  const animCorrections = useCountUp(stats.correctionsCount);
 
   useEffect(() => {
     let pulseTimer;
@@ -50,6 +56,7 @@ export default function MuseumView({ theme }) {
     let countSeq = 0;
 
     const docsCol = collection(db, "documents");
+    const correctionsCol = collection(db, "corrections");
     const q = query(docsCol, orderBy("timestamp", "desc"), limit(FEED_LIMIT));
 
     const unsub = onSnapshot(q, async (snapshot) => {
@@ -65,17 +72,20 @@ export default function MuseumView({ theme }) {
       let totalDocs = boundedDocs.length;
       let digitizedCount = boundedDocs.filter((d) => d.isVerified).length;
       let pendingCount = totalDocs - digitizedCount;
+      let correctionsCount = 0;
 
       try {
-        const [totalSnap, verifiedSnap, pendingSnap] = await Promise.all([
+        const [totalSnap, verifiedSnap, pendingSnap, correctionsSnap] = await Promise.all([
           getCountFromServer(docsCol),
           getCountFromServer(query(docsCol, where("status", "==", "verified"))),
-          getCountFromServer(query(docsCol, where("status", "==", "pending")))
+          getCountFromServer(query(docsCol, where("status", "==", "pending"))),
+          getCountFromServer(correctionsCol)
         ]);
         if (!isMounted || seq !== countSeq) return;
         totalDocs = totalSnap.data().count;
         digitizedCount = verifiedSnap.data().count;
         pendingCount = pendingSnap.data().count;
+        correctionsCount = correctionsSnap.data().count;
       } catch (err) {
         console.warn("Server aggregation count unavailable, using bounded feed counts:", err.message);
       }
@@ -86,7 +96,8 @@ export default function MuseumView({ theme }) {
         totalDocs,
         digitizedCount,
         pendingCount,
-        avgConfidence
+        avgConfidence,
+        correctionsCount
       });
 
       setPulseTotal(true);
@@ -101,7 +112,59 @@ export default function MuseumView({ theme }) {
     };
   }, []);
 
+  async function handleDownloadCorrections() {
+    if (isExporting) return;
+    setIsExporting(true);
+    setExportMessage({ type: "", text: "" });
+
+    try {
+      const q = query(
+        collection(db, "corrections"),
+        orderBy("reviewedAt", "desc"),
+        limit(CORRECTIONS_EXPORT_LIMIT)
+      );
+      const snapshot = await getDocs(q);
+      if (snapshot.empty) {
+        setExportMessage({ type: "status", text: "No correction audit records found yet." });
+        return;
+      }
+
+      const jsonl = snapshot.docs.map((docSnap) => {
+        const data = docSnap.data();
+        return JSON.stringify({
+          id: docSnap.id,
+          ...data,
+          reviewedAt: data.reviewedAt?.toDate?.()?.toISOString?.() ?? null
+        });
+      }).join("\n");
+
+      const blob = new Blob([jsonl], { type: "application/x-ndjson;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `lipisutra-corrections-${new Date().toISOString().slice(0, 10)}.jsonl`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+      setExportMessage({
+        type: "status",
+        text: `Exported ${snapshot.docs.length} correction record${snapshot.docs.length === 1 ? "" : "s"}.`
+      });
+    } catch (err) {
+      console.error("Corrections export failed:", err);
+      setExportMessage({
+        type: "alert",
+        text: err?.message || "Failed to export correction records."
+      });
+    } finally {
+      setIsExporting(false);
+    }
+  }
+
   const recentFive = docs.slice(0, 5);
+  const isLight = theme.name === "LIGHT";
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-8 animate-[fadeIn_0.5s_ease-out]">
@@ -112,17 +175,54 @@ export default function MuseumView({ theme }) {
 
       {/* Analytics Dashboard */}
       <div className="rounded-xl border shadow-xl p-8 mb-12" style={{ backgroundColor: theme.headerBg, borderColor: theme.border, boxShadow: theme.cardShadow }}>
-        <h3 className="text-2xl font-heading mb-8 border-b pb-4" style={{ color: theme.accent, borderColor: theme.border }}>
-          📊 Collection Analytics
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b pb-4 mb-8" style={{ borderColor: theme.border }}>
+          <h3 className="text-2xl font-heading" style={{ color: theme.accent }}>
+            📊 Collection Analytics
+          </h3>
+          <button
+            type="button"
+            onClick={handleDownloadCorrections}
+            disabled={isExporting}
+            className="px-5 py-2.5 rounded-xl text-xs font-black uppercase tracking-widest transition-all hover:opacity-90 disabled:opacity-50"
+            style={{ backgroundColor: theme.accentGlow, color: theme.buttonText, boxShadow: theme.cardShadow }}
+          >
+            {isExporting ? "Exporting..." : "Download Corrections JSONL"}
+          </button>
+        </div>
+
+        {exportMessage.text && (
+          <div
+            role={exportMessage.type === "alert" ? "alert" : "status"}
+            className={`mb-6 flex items-center justify-between gap-4 rounded-xl border px-4 py-3 text-sm ${
+              exportMessage.type === "alert"
+                ? "border-red-500/60 bg-red-900/25"
+                : "border-emerald-500/40 bg-emerald-900/20"
+            }`}
+            style={{
+              color: exportMessage.type === "alert"
+                ? (isLight ? "#7f1d1d" : "#fecaca")
+                : (isLight ? "#065f46" : "#a7f3d0")
+            }}
+          >
+            <span>{exportMessage.text}</span>
+            <button
+              type="button"
+              onClick={() => setExportMessage({ type: "", text: "" })}
+              className="shrink-0 text-xs font-bold uppercase tracking-wider underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* KPI Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-6 mb-12">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-6 mb-12">
           {[
             { label: "Total Docs", value: animTotal, color: "text-gold-500" },
             { label: "Digitized", value: animDigi, color: "text-emerald-400" },
             { label: "Pending", value: animPend, color: "text-red-400" },
-            { label: "Avg Confidence", value: animConf + "%", color: "text-blue-400" }
+            { label: "Avg Confidence", value: animConf + "%", color: "text-blue-400" },
+            { label: "Audit Logs", value: animCorrections, color: "text-purple-400" }
           ].map((stat, i) => (
             <div key={i} className={`rounded-xl p-6 text-center border shadow-inner transition-all duration-500 ${pulseTotal && i === 0 ? "ring-2 ring-gold-500/50 shadow-gold-500/20" : ""}`} style={{ backgroundColor: theme.surface, borderColor: theme.border }}>
               <div className={`text-4xl font-bold font-heading mb-2 ${stat.color}`}>

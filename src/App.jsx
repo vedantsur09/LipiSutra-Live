@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import Navbar from "./components/Navbar";
 import PublicView from "./components/PublicView";
+import ArchivesView from "./components/ArchivesView";
 import HistorianView from "./components/HistorianView";
 import MuseumView from "./components/MuseumView";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -139,6 +140,7 @@ export default function App() {
       <main className="flex-1 overflow-x-hidden relative z-10 w-full animate-[fadeIn_0.5s_ease-out]">
         <ErrorBoundary key={activeView} theme={theme}>
           {activeView === "public" && <PublicView theme={theme} />}
+          {activeView === "archives" && <ArchivesView theme={theme} />}
           {activeView === "historian" && <HistorianView theme={theme} />}
           {activeView === "museum" && <MuseumView theme={theme} />}
         </ErrorBoundary>

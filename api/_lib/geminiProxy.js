@@ -1,3 +1,5 @@
+import { checkRateLimit } from "./rateLimit.js";
+
 export const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 export const ALLOWED_LANGS = new Set(["en", "hi", "gu", "te"]);
 export const LANG_NAMES = {
@@ -17,10 +19,6 @@ const RETRY_DELAY_MS = 3000;
 const REQUEST_TIMEOUT_MS = 90000;
 const TOTAL_DEADLINE_MS = 180000;
 
-const RATE_LIMIT_WINDOW_MS = 60000;
-const MAX_RATE_ENTRIES = 1000;
-const rateBuckets = new Map();
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function sendJson(res, statusCode, payload, extraHeaders = {}) {
@@ -31,39 +29,6 @@ export function sendJson(res, statusCode, payload, extraHeaders = {}) {
     res.setHeader(key, value);
   }
   res.end(JSON.stringify(payload));
-}
-
-function getClientIp(req) {
-  const forwarded = req.headers["x-forwarded-for"];
-  if (typeof forwarded === "string" && forwarded.trim()) {
-    return forwarded.split(",")[0].trim();
-  }
-  return req.socket?.remoteAddress || "unknown";
-}
-
-// Per-instance fixed-window IP limiter; swap for Redis/Upstash in multi-instance deployments.
-function checkRateLimit(req, limitMax) {
-  const now = Date.now();
-  if (rateBuckets.size > MAX_RATE_ENTRIES) {
-    for (const [key, entry] of rateBuckets.entries()) {
-      if (entry.resetAt <= now) rateBuckets.delete(key);
-    }
-  }
-
-  const ip = getClientIp(req);
-  const existing = rateBuckets.get(ip);
-  if (!existing || existing.resetAt <= now) {
-    rateBuckets.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
-    return { allowed: true, retryAfterSeconds: 0 };
-  }
-
-  if (existing.count >= limitMax) {
-    const retryAfterSeconds = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
-    return { allowed: false, retryAfterSeconds };
-  }
-
-  existing.count += 1;
-  return { allowed: true, retryAfterSeconds: 0 };
 }
 
 class RequestError extends Error {
@@ -156,7 +121,11 @@ async function readJsonBody(req, maxBytes) {
   }
 }
 
-export async function prepareApiRequest(req, res, { maxBytes, rateLimitMax = 20 }) {
+export async function prepareApiRequest(
+  req,
+  res,
+  { maxBytes, rateLimitMax = 20, rateLimitNamespace = "api" }
+) {
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." }, { Allow: "POST" });
     return null;
@@ -168,7 +137,13 @@ export async function prepareApiRequest(req, res, { maxBytes, rateLimitMax = 20 
     return null;
   }
 
-  const rate = checkRateLimit(req, rateLimitMax);
+  const rate = await checkRateLimit(req, {
+    namespace: rateLimitNamespace,
+    limitMax: rateLimitMax
+  });
+  res.setHeader("X-RateLimit-Limit", String(rate.limit));
+  res.setHeader("X-RateLimit-Remaining", String(rate.remaining));
+
   if (!rate.allowed) {
     sendJson(
       res,

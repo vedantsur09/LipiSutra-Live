@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { db } from "../services/firebase";
+import { useEffect, useId, useRef, useState } from "react";
+import { auth, db } from "../services/firebase";
 import {
   collection,
   doc,
@@ -44,6 +44,116 @@ function DocumentImage({ src, className, theme }) {
     );
   }
   return <img src={src} alt="Artifact" className={className} onError={() => setFailedSrc(src)} />;
+}
+
+function ScanLightbox({ open, src, title, theme, onClose }) {
+  const dialogRef = useRef(null);
+  const titleId = useId();
+  const [zoomed, setZoomed] = useState(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    if (open && !dialog.open) {
+      dialog.showModal();
+    } else if (!open && dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    const handleClose = () => {
+      setZoomed(false);
+      dialog.returnValue = "";
+      onClose();
+    };
+    dialog.addEventListener("close", handleClose);
+
+    let cleanupFallback = null;
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      let pressedOutside = false;
+      const isOutside = (event) => {
+        const rect = dialog.getBoundingClientRect();
+        return (
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom
+        );
+      };
+      const onPointerDown = (event) => {
+        pressedOutside = isOutside(event);
+      };
+      const onPointerUp = (event) => {
+        if (pressedOutside && isOutside(event)) {
+          dialog.close();
+        }
+        pressedOutside = false;
+      };
+      dialog.addEventListener("pointerdown", onPointerDown);
+      dialog.addEventListener("pointerup", onPointerUp);
+      cleanupFallback = () => {
+        dialog.removeEventListener("pointerdown", onPointerDown);
+        dialog.removeEventListener("pointerup", onPointerUp);
+      };
+    }
+
+    return () => {
+      dialog.removeEventListener("close", handleClose);
+      cleanupFallback?.();
+    };
+  }, [onClose]);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      closedby="any"
+      aria-labelledby={titleId}
+      className="m-auto w-[min(95vw,1100px)] max-h-[92vh] rounded-2xl border p-0 shadow-2xl overflow-hidden"
+      style={{ backgroundColor: theme.surface, borderColor: theme.border, color: theme.text }}
+    >
+      <div className="flex items-center justify-between gap-4 px-5 py-3.5 border-b" style={{ borderColor: theme.border, backgroundColor: theme.headerBg }}>
+        <h1 id={titleId} className="text-base font-heading font-bold truncate" style={{ color: theme.accent }}>
+          {title || "Manuscript Specimen Inspection"}
+        </h1>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setZoomed((prev) => !prev)}
+            aria-pressed={zoomed}
+            className="min-h-[36px] px-3 py-1.5 rounded-lg border text-xs font-bold uppercase tracking-wider hover:opacity-80"
+            style={{ borderColor: theme.border, color: theme.accent, backgroundColor: theme.surface }}
+          >
+            {zoomed ? "Fit to Screen" : "Zoom 2x"}
+          </button>
+          <button
+            type="button"
+            onClick={() => dialogRef.current?.close()}
+            aria-label="Close specimen inspection"
+            autoFocus
+            className="min-h-[36px] min-w-[36px] px-3 py-1.5 rounded-lg border text-xs font-bold uppercase tracking-wider hover:opacity-80"
+            style={{ borderColor: theme.border, color: theme.subtext }}
+          >
+            Close
+          </button>
+        </div>
+      </div>
+
+      <div className="overflow-auto max-h-[82vh] p-4 flex items-center justify-center" style={{ backgroundColor: theme.bg }}>
+        {src && (
+          <img
+            src={src}
+            alt="Full-resolution manuscript specimen"
+            className={zoomed ? "max-w-none w-[180%] h-auto rounded-lg" : "max-w-full max-h-[76vh] w-auto h-auto object-contain rounded-lg"}
+          />
+        )}
+      </div>
+    </dialog>
+  );
 }
 
 function renderAnnotatedTranscript(rawTranscript, theme) {
@@ -103,6 +213,7 @@ export default function HistorianView({ theme }) {
   const [toastMsg, setToastMsg] = useState(null);
   const [submitError, setSubmitError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
 
   const toastTimerRef = useRef(null);
 
@@ -150,6 +261,7 @@ export default function HistorianView({ theme }) {
     setEditValues({});
     setChangedFields({});
     setSubmitError("");
+    setLightboxOpen(false);
   };
 
   const handleOpenDoc = (docItem) => {
@@ -198,7 +310,15 @@ export default function HistorianView({ theme }) {
         reconstructionNeeded: selectedDoc.reconstructionNeeded || []
       };
 
+      const reviewerUid = auth.currentUser?.uid;
+      if (!reviewerUid) {
+        throw new Error("You must be signed in as a historian to submit a verification.");
+      }
+
       const docRef = doc(db, "documents", selectedDoc.id);
+      const correctionRef = doc(db, "corrections", selectedDoc.id);
+      const reviewedAt = serverTimestamp();
+
       await runTransaction(db, async (transaction) => {
         const snap = await transaction.get(docRef);
         if (!snap.exists()) {
@@ -214,7 +334,18 @@ export default function HistorianView({ theme }) {
           highlightedFields: changedKeys,
           editedOnce: true,
           status: "verified",
-          reviewedAt: serverTimestamp()
+          reviewedAt
+        });
+        transaction.set(correctionRef, {
+          docId: selectedDoc.id,
+          reviewerUid,
+          reviewerEmail: auth.currentUser?.email || "",
+          originalAiOutput: originalValues,
+          historianEdits: changedFields,
+          highlightedFields: changedKeys,
+          diffTranscript: transcript,
+          editedFieldCount: changedKeys.length,
+          reviewedAt
         });
       });
 
@@ -307,7 +438,7 @@ export default function HistorianView({ theme }) {
                   }
                 }}
               >
-                <DocumentImage src={docItem.imageSrc} className="w-full h-48 object-cover rounded-2xl mb-4" theme={theme} />
+                <DocumentImage src={docItem.thumbSrc || docItem.imageSrc} className="w-full h-48 object-cover rounded-2xl mb-4" theme={theme} />
                 <div className="flex justify-between items-start mb-4">
                   <div className="bg-amber-500/10 border border-amber-500/30 text-[10px] font-black tracking-widest uppercase px-3 py-1 rounded-full" style={{ color: isLight ? "#92400e" : "#fbbf24" }}>
                     Pending Review
@@ -350,8 +481,31 @@ export default function HistorianView({ theme }) {
               className="p-5 rounded-2xl border backdrop-blur-xl"
               style={{ backgroundColor: theme.headerBg, borderColor: theme.border, boxShadow: theme.cardShadow }}
             >
-              <div className="text-[10px] font-black tracking-[0.3em] uppercase mb-4 pl-1" style={{ color: theme.subtext }}>Document Specimen</div>
-              <DocumentImage src={selectedDoc.imageSrc} className="w-full h-auto min-h-48 rounded-xl object-contain max-h-[600px] shadow-inner" theme={theme} />
+              <div className="flex items-center justify-between mb-4 px-1">
+                <div className="text-[10px] font-black tracking-[0.3em] uppercase" style={{ color: theme.subtext }}>Document Specimen</div>
+                {selectedDoc.imageSrc && (
+                  <button
+                    type="button"
+                    onClick={() => setLightboxOpen(true)}
+                    className="text-[10px] font-bold uppercase tracking-widest underline hover:opacity-80"
+                    style={{ color: theme.accent }}
+                  >
+                    Inspect Full Scan
+                  </button>
+                )}
+              </div>
+              {selectedDoc.imageSrc ? (
+                <button
+                  type="button"
+                  onClick={() => setLightboxOpen(true)}
+                  aria-label="Open full-resolution manuscript specimen lightbox"
+                  className="block w-full bg-transparent border-0 p-0 cursor-zoom-in group"
+                >
+                  <DocumentImage src={selectedDoc.imageSrc} className="w-full h-auto min-h-48 rounded-xl object-contain max-h-[600px] shadow-inner transition-transform group-hover:scale-[1.01]" theme={theme} />
+                </button>
+              ) : (
+                <DocumentImage src={null} className="w-full h-auto min-h-48 rounded-xl object-contain max-h-[600px] shadow-inner" theme={theme} />
+              )}
               {selectedDoc.isLocked && (
                 <div className="mt-6 bg-purple-500/10 border border-purple-500/30 p-4 rounded-2xl text-center font-black tracking-widest text-sm" style={{ color: isLight ? "#6d28d9" : "#c084fc" }}>
                   This document has already been reviewed.
@@ -469,6 +623,14 @@ export default function HistorianView({ theme }) {
           </div>
         </div>
       )}
+
+      <ScanLightbox
+        open={lightboxOpen && Boolean(selectedDoc?.imageSrc)}
+        src={selectedDoc?.imageSrc}
+        title={selectedDoc ? `${selectedDoc.script || "Manuscript"} — Full Specimen` : ""}
+        theme={theme}
+        onClose={() => setLightboxOpen(false)}
+      />
 
       {toastMsg && (
         <div

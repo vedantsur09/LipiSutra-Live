@@ -38,7 +38,7 @@ export default function Navbar({
               </div>
             </button>
 
-            <div className="hidden lg:flex items-center gap-6 border-l pl-8" style={{ borderColor: theme.border }}>
+            <div className="flex items-center gap-6 lg:border-l lg:pl-8" style={{ borderColor: theme.border }}>
               <button
                 type="button"
                 onClick={() => onViewChange("public")}
@@ -46,6 +46,14 @@ export default function Navbar({
                 className={`text-sm font-semibold tracking-widest uppercase transition-colors ${currentView === "public" ? "py-1" : "hover:opacity-80"}`}
               >
                 AI Scanner
+              </button>
+              <button
+                type="button"
+                onClick={() => onViewChange("archives")}
+                style={currentView === "archives" ? { color: theme.accent, borderBottom: `2.5px solid ${theme.accent}` } : { color: theme.subtext }}
+                className={`text-sm font-semibold tracking-widest uppercase transition-colors ${currentView === "archives" ? "py-1" : "hover:opacity-80"}`}
+              >
+                Archives
               </button>
             </div>
           </div>

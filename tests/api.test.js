@@ -1,7 +1,8 @@
-import { afterEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import analyzeHandler from "../api/analyze.js";
 import translateHandler from "../api/translate.js";
+import { _setAdminDbForTests } from "../api/_lib/firebaseAdmin.js";
 import { createApiServer, handleApiRequest } from "../server.js";
 
 function createMockResponse() {
@@ -39,7 +40,12 @@ const originalFetch = globalThis.fetch;
 const originalKey = process.env.GEMINI_API_KEY;
 const originalModel = process.env.GEMINI_MODEL;
 
+beforeEach(() => {
+  _setAdminDbForTests(null);
+});
+
 afterEach(() => {
+  _setAdminDbForTests(undefined);
   globalThis.fetch = originalFetch;
   if (originalKey === undefined) delete process.env.GEMINI_API_KEY;
   else process.env.GEMINI_API_KEY = originalKey;
@@ -147,7 +153,129 @@ describe("api/analyze validation and proxy", () => {
     assert.equal(data.overallAccuracy, "86%");
     assert.deepEqual(data.aiPredictions, []);
     assert.deepEqual(data.locations, [{ name: "Pune", lat: 18.52, lng: 73.85 }]);
+    assert.equal(data._cached, false);
+    assert.equal(data._persisted, false);
     assert.ok(calledUrls.some((u) => u.includes("gemini-2.5-flash-lite:generateContent")));
+  });
+
+  it("rejects invalid imageThumb payloads with 400", async () => {
+    const res = createMockResponse();
+    await analyzeHandler(jsonRequest({
+      mimeType: "image/jpeg",
+      base64Image: "SGVsbG8=",
+      imageThumb: "javascript:alert(1)"
+    }), res);
+    assert.equal(res.statusCode, 400);
+  });
+
+  it("returns cached Firestore result and increments searchCount without calling Gemini", async () => {
+    let updateCalls = 0;
+    let fetchCalled = false;
+    globalThis.fetch = async () => {
+      fetchCalled = true;
+      throw new Error("Should not call Gemini on cache hit");
+    };
+
+    const mockDocRef = {
+      async get() {
+        return {
+          exists: true,
+          data: () => ({
+            status: "verified",
+            editedOnce: true,
+            ai_output: { script: "Modi", summary: "AI summary" },
+            historian_output: { script: "Modi", summary: "Historian verified summary" }
+          })
+        };
+      },
+      async update() {
+        updateCalls += 1;
+      }
+    };
+
+    _setAdminDbForTests({
+      collection: () => ({ doc: () => mockDocRef })
+    });
+
+    const res = createMockResponse();
+    await analyzeHandler(jsonRequest({ mimeType: "image/jpeg", base64Image: "SGVsbG8=" }), res);
+    assert.equal(res.statusCode, 200);
+    const data = res.json();
+    assert.equal(data._cached, true);
+    assert.equal(data._persisted, true);
+    assert.equal(data.summary, "Historian verified summary");
+    assert.equal(updateCalls, 1);
+    assert.equal(fetchCalled, false);
+  });
+
+  it("persists cache-miss result server-side via Admin transaction and never overwrites verified docs", async () => {
+    process.env.GEMINI_API_KEY = "test-server-key";
+    const writtenDocs = [];
+
+    globalThis.fetch = async (_url, options) => {
+      const promptText = JSON.parse(options.body).contents[0].parts[1].text;
+      if (promptText.includes("is_damaged")) {
+        return new Response(JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify({ is_damaged: false }) }] } }]
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                script: "Devanagari",
+                era: "19th C",
+                overallAccuracy: "90%",
+                transcript: "नमस्कार",
+                aiPredictions: [],
+                reconstructionNeeded: [],
+                modernMarathi: "नमस्कार",
+                summary: "Greeting.",
+                locations: []
+              })
+            }]
+          }
+        }]
+      }), { status: 200 });
+    };
+
+    const mockDocRef = {
+      async get() {
+        return { exists: false };
+      }
+    };
+
+    _setAdminDbForTests({
+      collection: () => ({ doc: () => mockDocRef }),
+      async runTransaction(fn) {
+        await fn({
+          async get() {
+            return { exists: false };
+          },
+          set(_ref, payload) {
+            writtenDocs.push(payload);
+          },
+          update() {
+            throw new Error("Should not call update on new doc");
+          }
+        });
+      }
+    });
+
+    const res = createMockResponse();
+    await analyzeHandler(jsonRequest({
+      mimeType: "image/jpeg",
+      base64Image: "SGVsbG8=",
+      imageThumb: "data:image/jpeg;base64,SGVsbG8="
+    }), res);
+    assert.equal(res.statusCode, 200);
+    const data = res.json();
+    assert.equal(data._cached, false);
+    assert.equal(data._persisted, true);
+    assert.equal(writtenDocs.length, 1);
+    assert.equal(writtenDocs[0].status, "pending");
+    assert.equal(writtenDocs[0].image_thumb, "data:image/jpeg;base64,SGVsbG8=");
   });
 });
 

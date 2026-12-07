@@ -13,6 +13,10 @@ import {
   isSupportedImage,
   isWithinSizeLimit
 } from "../src/utils/images.js";
+import {
+  formatJsonExport,
+  formatPlainTextExport
+} from "../src/utils/export.js";
 
 describe("diff utility", () => {
   it("marks only changed or inserted words using LCS", () => {
@@ -62,17 +66,27 @@ describe("document normalization utilities", () => {
     assert.equal(merged.summary, "Verified summary");
   });
 
-  it("normalizes queue and dashboard metadata", () => {
-    const doc = normalizeDocument("abc123", {
+  it("normalizes queue and dashboard metadata and prefers Storage URLs over legacy thumbnails", () => {
+    const legacy = normalizeDocument("abc123", {
       status: "verified",
       view_count: 7,
       image_thumb: "data:image/jpeg;base64,abc",
       ai_output: { script: "Devanagari", overallAccuracy: "91%" }
     });
-    assert.equal(doc.isVerified, true);
-    assert.equal(doc.searchCount, 7);
-    assert.equal(doc.imageSrc, "data:image/jpeg;base64,abc");
-    assert.equal(doc.script, "Devanagari");
+    assert.equal(legacy.isVerified, true);
+    assert.equal(legacy.searchCount, 7);
+    assert.equal(legacy.thumbSrc, "data:image/jpeg;base64,abc");
+    assert.equal(legacy.imageSrc, "data:image/jpeg;base64,abc");
+
+    const storageDoc = normalizeDocument("def456", {
+      status: "pending",
+      imageUrl: "https://firebasestorage.googleapis.com/v0/b/test/o/scan.jpg",
+      image_thumb: "https://firebasestorage.googleapis.com/v0/b/test/o/thumb.jpg",
+      ai_output: { script: "Modi" }
+    });
+    assert.equal(storageDoc.thumbSrc, "https://firebasestorage.googleapis.com/v0/b/test/o/thumb.jpg");
+    assert.equal(storageDoc.imageSrc, "https://firebasestorage.googleapis.com/v0/b/test/o/scan.jpg");
+    assert.equal(storageDoc.imageUrl, "https://firebasestorage.googleapis.com/v0/b/test/o/scan.jpg");
   });
 });
 
@@ -91,5 +105,35 @@ describe("image validation utilities", () => {
     assert.equal(isWithinSizeLimit({ size: MAX_IMAGE_BYTES }), true);
     assert.equal(isWithinSizeLimit({ size: MAX_IMAGE_BYTES + 1 }), false);
     assert.equal(isWithinSizeLimit({ size: 0 }), false);
+  });
+});
+
+describe("export utilities", () => {
+  const sampleResult = {
+    script: "Modi",
+    era: "18th Century",
+    overallAccuracy: "88%",
+    summary: "Royal administrative grant.",
+    transcript: 'श्री <predict confidence="0.8">राजा</predict> <verified>आज्ञा</verified>',
+    modernMarathi: "राजाची आज्ञा.",
+    locations: [{ name: "Satara", lat: 17.68, lng: 74.01 }]
+  };
+
+  it("formats plain text export with stripped annotation tags", () => {
+    const text = formatPlainTextExport(sampleResult);
+    assert.match(text, /Script: Modi/);
+    assert.match(text, /Era: 18th Century/);
+    assert.match(text, /श्री राजा आज्ञा/);
+    assert.doesNotMatch(text, /<predict|<verified/);
+    assert.match(text, /Satara/);
+  });
+
+  it("formats structured JSON export preserving clean and raw transcripts", () => {
+    const parsed = JSON.parse(formatJsonExport(sampleResult));
+    assert.equal(parsed.script, "Modi");
+    assert.equal(parsed.transcript, "श्री राजा आज्ञा");
+    assert.equal(parsed.rawTranscript, sampleResult.transcript);
+    assert.equal(parsed.locations[0].name, "Satara");
+    assert.ok(parsed.exportedAt);
   });
 });

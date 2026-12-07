@@ -9,6 +9,10 @@ const RESULT_FIELDS = [
 
 const ANNOTATION_TAGS = /<\/?(predict|reconstruct|verified)[^>]*>/g;
 
+function isRemoteUrl(value) {
+  return typeof value === "string" && value.startsWith("https://");
+}
+
 export function stripAnnotationTags(text) {
   return (text || "").replace(ANNOTATION_TAGS, "");
 }
@@ -22,7 +26,7 @@ export function parseAccuracy(value) {
 
 function pickResultFields(source) {
   const picked = {};
-  RESULT_FIELDS.forEach(field => {
+  RESULT_FIELDS.forEach((field) => {
     if (source?.[field] !== undefined && source[field] !== null) picked[field] = source[field];
   });
   return picked;
@@ -37,15 +41,23 @@ export function toResult(data) {
   };
 }
 
-// A flat record for the historian queue and museum dashboard
+// A flat record for the historian queue, archives, and museum dashboard
 export function normalizeDocument(id, data) {
+  const storageImageUrl = isRemoteUrl(data.imageUrl) ? data.imageUrl : null;
+  const storageThumbUrl = isRemoteUrl(data.image_thumb) ? data.image_thumb : null;
+  const thumbSrc = storageThumbUrl || data.image_thumb || storageImageUrl || null;
+  const imageSrc = storageImageUrl || storageThumbUrl || data.image_thumb || data.imageUrl || null;
+
   return {
     id,
     ...toResult(data),
     status: data.status || "pending",
     isVerified: data.status === "verified" || data.editedOnce === true,
     searchCount: data.searchCount ?? data.view_count ?? 0,
-    imageSrc: data.image_thumb || data.imageUrl || null,
+    imageUrl: storageImageUrl,
+    thumbSrc,
+    imageSrc,
+    reviewedAt: data.reviewedAt || null,
     timestamp: data.timestamp || null
   };
 }

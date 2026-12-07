@@ -15,15 +15,17 @@ rules_version = '2';
 //     user role documents must be provisioned via Firebase Admin SDK / Console.
 //
 // Collection: documents/{docId}
-// Document ID: 64-character lowercase SHA-256 hex digest of the base64 image
-//              (enforced on create via ^[0-9a-f]{64}$).
-// Fields on create (written by saveDocument):
-//   - searchCount: int (required, must equal 1)
-//   - status: string (required, must equal 'pending')
-//   - priority_score: int (required, 0 <= priority_score <= 100, immutable)
-//   - analysis_version: int (required, 1 <= analysis_version <= 1000, immutable)
-//   - uploaded_by_role: string (required, must equal 'public', immutable)
-//   - ai_output: map (required, <= 20 keys, immutable)
+// Document ID: 64-character lowercase SHA-256 hex digest of the image payload.
+// Lifecycle: Document creation and stale-version AI re-analysis upgrades are
+//            performed server-side via Firebase Admin SDK in /api/analyze;
+//            client-side create and delete operations are denied.
+// Fields created/upgraded server-side:
+//   - searchCount: int (1 on create; incremented +1 on public cache hit)
+//   - status: string ('pending' on create; transitions once to 'verified')
+//   - priority_score: int (0..100, immutable from client)
+//   - analysis_version: int (1..1000, upgraded server-side only)
+//   - uploaded_by_role: string ('public', immutable from client)
+//   - ai_output: map (<= 20 keys, immutable from client)
 //       - script: string (optional, <= 200 chars)
 //       - inferredScript: string (optional, <= 200 chars)
 //       - era: string (optional, <= 200 chars)
@@ -35,10 +37,10 @@ rules_version = '2';
 //       - locations: list (optional, <= 100 items)
 //       - overallAccuracy: string (<= 50 chars) | number (0..100) | null (optional)
 //   - historian_output: null on create; map (<= 20 keys) on historian verification
-//   - image_thumb: string (<= 300000 chars) | null (required key, immutable)
-//   - timestamp: timestamp (required, must equal request.time, immutable)
+//   - image_thumb: string (<= 300000 chars) | null (immutable from client)
+//   - timestamp: timestamp (immutable from client)
 //
-// Fields modified/added on update:
+// Fields modified/added on client update:
 //   Branch 1 (Public cache-hit counter increment):
 //     - searchCount: int (must be 1 if absent on legacy docs, or resource.data.searchCount + 1)
 //   Branch 2 (Authenticated historian verification, single-edit lock):
@@ -48,11 +50,23 @@ rules_version = '2';
 //     - editedOnce: bool (required, must equal true)
 //     - status: string (required, must equal 'verified')
 //     - reviewedAt: timestamp (required, must equal request.time)
-//   Branch 3 (Public re-analysis upgrade on pending unverified docs):
-//     - analysis_version: int (must strictly increase: > current version and <= 1000)
-//     - ai_output: map (required, <= 20 keys, validated via isValidAnalysisOutput)
-//     - image_thumb: string (<= 300000 chars) | null (required)
-//     - timestamp: timestamp (required, must equal request.time)
+//
+// Collection: corrections/{correctionId}
+// Document ID: 64-character lowercase SHA-256 hex digest matching documents/{docId}.
+// Lifecycle: Immutable audit log of historian review submissions.
+//            Read restricted to staff roles via hasStaffRole() ('historian',
+//            'museum', or 'admin'); create restricted to hasHistorianRole()
+//            ('historian' or 'admin'); update and delete denied.
+// Fields on create:
+//   - docId: string (required, must equal correctionId)
+//   - reviewerUid: string (required, must equal request.auth.uid)
+//   - reviewerEmail: string (required, <= 320 chars)
+//   - originalAiOutput: map (required, <= 10 keys, optional bounded strings)
+//   - historianEdits: map (required, <= 10 keys, optional bounded strings)
+//   - highlightedFields: list (required, <= 10 string items <= 100 chars each)
+//   - diffTranscript: string (required, <= 150000 chars)
+//   - editedFieldCount: int (required, 0 <= editedFieldCount <= 5)
+//   - reviewedAt: timestamp (required, must equal request.time)
 //
 // ===============================================================
 
@@ -89,6 +103,25 @@ service cloud.firestore {
     // Verify caller holds historian or admin role via trusted claims or user doc
     function hasHistorianRole() {
       return isAuthenticated() && (hasHistorianClaim() || hasHistorianUserDoc());
+    }
+
+    // Check Firebase Auth custom claims for staff authority (historian, museum, or admin)
+    function hasStaffClaim() {
+      return request.auth.token.get('role', '') in ['historian', 'museum', 'admin'] ||
+             request.auth.token.get('historian', false) == true ||
+             request.auth.token.get('museum', false) == true ||
+             request.auth.token.get('admin', false) == true;
+    }
+
+    // Fallback role lookup in server-managed users/{uid} document for any staff role
+    function hasStaffUserDoc() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in ['historian', 'museum', 'admin'];
+    }
+
+    // Verify caller holds historian, museum, or admin role via trusted claims or user doc
+    function hasStaffRole() {
+      return isAuthenticated() && (hasStaffClaim() || hasStaffUserDoc());
     }
 
     // Validate required top-level fields exist on the resulting document
@@ -152,15 +185,25 @@ service cloud.firestore {
              isOptionalAccuracyInMap(output, 'overallAccuracy');
     }
 
+    // Validate editable paleographic text fields map (max 10 keys)
+    function isValidEditableFieldMap(mapData) {
+      return mapData is map &&
+             mapData.size() <= 10 &&
+             isOptionalStringInMap(mapData, 'script', 200) &&
+             isOptionalStringInMap(mapData, 'era', 200) &&
+             isOptionalStringInMap(mapData, 'summary', 10000) &&
+             isOptionalStringInMap(mapData, 'transcript', 100000) &&
+             isOptionalStringInMap(mapData, 'modernMarathi', 100000);
+    }
+
+    // Validate originalAiOutput snapshot map in audit corrections
+    function isValidOriginalAiOutput(orig) {
+      return isValidEditableFieldMap(orig);
+    }
+
     // Validate historianEdits diff map
     function isValidHistorianEdits(edits) {
-      return edits is map &&
-             edits.size() <= 10 &&
-             isOptionalStringInMap(edits, 'script', 200) &&
-             isOptionalStringInMap(edits, 'era', 200) &&
-             isOptionalStringInMap(edits, 'summary', 10000) &&
-             isOptionalStringInMap(edits, 'transcript', 100000) &&
-             isOptionalStringInMap(edits, 'modernMarathi', 100000);
+      return isValidEditableFieldMap(edits);
     }
 
     // Validate highlightedFields list (max 10 field name strings)
@@ -177,31 +220,6 @@ service cloud.firestore {
              isListElementString(fields, 7, 100) &&
              isListElementString(fields, 8, 100) &&
              isListElementString(fields, 9, 100);
-    }
-
-    // Validate new document creation from public upload pipeline (saveDocument)
-    function isValidDocumentCreate(docId) {
-      let data = request.resource.data;
-      let requiredKeys = [
-        'searchCount', 'status', 'priority_score', 'analysis_version',
-        'uploaded_by_role', 'ai_output', 'historian_output',
-        'image_thumb', 'timestamp'
-      ];
-      return isValidDocId(docId) &&
-             hasOnlyAllowedFields(requiredKeys) &&
-             hasRequiredFields(requiredKeys) &&
-             data.searchCount is int && data.searchCount == 1 &&
-             data.status is string && data.status == 'pending' &&
-             data.priority_score is int &&
-             data.priority_score >= 0 && data.priority_score <= 100 &&
-             data.analysis_version is int &&
-             data.analysis_version >= 1 && data.analysis_version <= 1000 &&
-             data.uploaded_by_role is string && data.uploaded_by_role == 'public' &&
-             data.historian_output == null &&
-             (data.image_thumb == null ||
-               (data.image_thumb is string && data.image_thumb.size() <= 300000)) &&
-             data.timestamp is timestamp && data.timestamp == request.time &&
-             isValidAnalysisOutput(data.ai_output);
     }
 
     // Update Branch 1: Public cache-hit atomic searchCount increment (+1 only)
@@ -238,29 +256,27 @@ service cloud.firestore {
              isValidHighlightedFields(after.highlightedFields);
     }
 
-    // Update Branch 3: Public re-analysis upgrade on unverified pending docs
-    function isValidReanalysisUpgrade() {
-      let before = resource.data;
-      let after = request.resource.data;
-      let allowedUpgradeKeys = [
-        'analysis_version', 'ai_output', 'image_thumb', 'timestamp'
+    // Validate immutable correction audit record creation
+    function isValidCorrectionCreate(correctionId) {
+      let data = request.resource.data;
+      let requiredKeys = [
+        'docId', 'reviewerUid', 'reviewerEmail', 'originalAiOutput',
+        'historianEdits', 'highlightedFields', 'diffTranscript',
+        'editedFieldCount', 'reviewedAt'
       ];
-      let prevVersion = before.get('analysis_version', 0);
-      return before.get('editedOnce', false) != true &&
-             before.get('status', '') == 'pending' &&
-             after.diff(before).affectedKeys().hasOnly(allowedUpgradeKeys) &&
-             hasRequiredFields(allowedUpgradeKeys) &&
-             after.analysis_version is int &&
-             (
-               (prevVersion == null && after.analysis_version >= 1) ||
-               ((prevVersion is int || prevVersion is float) &&
-                after.analysis_version > prevVersion)
-             ) &&
-             after.analysis_version <= 1000 &&
-             after.timestamp is timestamp && after.timestamp == request.time &&
-             isValidAnalysisOutput(after.ai_output) &&
-             (after.image_thumb == null ||
-               (after.image_thumb is string && after.image_thumb.size() <= 300000));
+      return isValidDocId(correctionId) &&
+             hasOnlyAllowedFields(requiredKeys) &&
+             hasRequiredFields(requiredKeys) &&
+             data.docId is string && data.docId == correctionId &&
+             data.reviewerUid is string && data.reviewerUid == request.auth.uid &&
+             data.reviewerEmail is string && data.reviewerEmail.size() <= 320 &&
+             isValidOriginalAiOutput(data.originalAiOutput) &&
+             isValidHistorianEdits(data.historianEdits) &&
+             isValidHighlightedFields(data.highlightedFields) &&
+             data.diffTranscript is string && data.diffTranscript.size() <= 150000 &&
+             data.editedFieldCount is int &&
+             data.editedFieldCount >= 0 && data.editedFieldCount <= 5 &&
+             data.reviewedAt is timestamp && data.reviewedAt == request.time;
     }
 
     // ===============================================================
@@ -273,14 +289,20 @@ service cloud.firestore {
       allow list, create, update, delete: if false;
     }
 
-    // Manuscript analysis records (public read & hash-keyed create, bounded updates)
+    // Manuscript analysis records (public read, server-managed create/delete, bounded updates)
     match /documents/{docId} {
       allow read: if true;
-      allow create: if isValidDocumentCreate(docId);
+      allow create: if false;
       allow update: if isValidSearchCountIncrement() ||
-                       isValidReanalysisUpgrade() ||
                        (hasHistorianRole() && isValidHistorianVerification());
       allow delete: if false;
+    }
+
+    // Immutable historian verification audit logs (staff read, historian create only)
+    match /corrections/{correctionId} {
+      allow read: if hasStaffRole();
+      allow create: if hasHistorianRole() && isValidCorrectionCreate(correctionId);
+      allow update, delete: if false;
     }
 
     // Default-deny catch-all for all other collections and subcollections

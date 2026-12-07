@@ -1,7 +1,7 @@
 # ─────────────────────────────────────────────
 # Stage 1: Build Frontend
 # ─────────────────────────────────────────────
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 WORKDIR /app
 
@@ -36,11 +36,13 @@ RUN npm run build
 # ─────────────────────────────────────────────
 # Stage 2: API Proxy Runtime (Non-Root Node)
 # ─────────────────────────────────────────────
-FROM node:20-alpine AS api
+FROM node:22-alpine AS api
 
 WORKDIR /app
 
-COPY --chown=node:node package.json ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && chown -R node:node /app
+
 COPY --chown=node:node server.js ./
 COPY --chown=node:node api ./api
 

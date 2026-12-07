@@ -7,14 +7,14 @@ import {
   isWithinSizeLimit,
   prepareImageForAnalysis
 } from "../utils/images";
+import AnnotatedTranscript from "./AnnotatedTranscript";
+import ExportToolbar from "./ExportToolbar";
 import MapSection from "./MapSection";
 import UploadSection from "./UploadSection";
 
 const langCodes = { hi: "hi-IN", gu: "gu-IN", te: "te-IN", en: "en-US" };
 const LOW_LEGIBILITY_RATIO = 0.15;
 const LOW_ACCURACY_PERCENT = 60;
-const DEFAULT_PREDICTION_CONFIDENCE = 0.5;
-const ANNOTATION_SPLIT = /(<predict[^>]*>[\s\S]*?<\/predict>|<reconstruct[^>]*>[\s\S]*?<\/reconstruct>|<verified[^>]*>[\s\S]*?<\/verified>)/g;
 
 export default function PublicView({ theme }) {
   const [image, setImage] = useState(null);
@@ -117,89 +117,6 @@ export default function PublicView({ theme }) {
     const uncertainWords = (transcript.match(/<predict[^>]*>|<reconstruct[^>]*>|\[अस्पष्ट\]/g) || []).length;
     const hasAccuracy = res?.overallAccuracy !== undefined && res?.overallAccuracy !== null && res?.overallAccuracy !== "";
     return uncertainWords / totalWords > LOW_LEGIBILITY_RATIO || (hasAccuracy && parseAccuracy(res.overallAccuracy) < LOW_ACCURACY_PERCENT);
-  };
-
-  const renderTranscription = (transcript) => {
-    if (!transcript) return <span className="opacity-50">No transcript extracted.</span>;
-
-    // Split by <predict>, <reconstruct>, or <verified> tags
-    const parts = transcript.split(ANNOTATION_SPLIT);
-    const isLight = theme.name === "LIGHT";
-
-    return parts.map((part, i) => {
-      if (!part) return null;
-
-      const predictMatch = part.match(/^<predict([^>]*)>([\s\S]*)<\/predict>$/);
-      if (predictMatch) {
-        const confidenceMatch = predictMatch[1].match(/confidence\s*=\s*["']?([\d.]+)/);
-        const parsedConfidence = confidenceMatch ? parseFloat(confidenceMatch[1]) : NaN;
-        const confidence = isNaN(parsedConfidence)
-          ? DEFAULT_PREDICTION_CONFIDENCE
-          : Math.min(parsedConfidence > 1 ? parsedConfidence / 100 : parsedConfidence, 1);
-        const word = predictMatch[2];
-        const opacity = Math.min(Math.max(confidence, 0.2), 0.9);
-
-        return (
-          <span
-            key={i}
-            className="relative group cursor-help transition-all"
-            style={{
-              display: "inline",
-              padding: "1px 4px",
-              borderRadius: "3px",
-              fontSize: "inherit",
-              color: theme.accent,
-              backgroundColor: `rgba(212, 175, 55, ${opacity * 0.3})`,
-              boxShadow: `0 0 ${opacity * 15}px rgba(212,175,55, ${opacity * 0.5})`
-            }}
-          >
-            {word}
-            <span className="absolute -top-10 left-1/2 -translate-x-1/2 opacity-0 group-hover:opacity-100 transition-opacity bg-amber-900 border border-gold-500 text-gold-500 text-[10px] font-black uppercase tracking-[0.2em] px-3 py-1.5 rounded shadow-xl whitespace-nowrap z-50 pointer-events-none">
-              AI Prediction ({Math.round(confidence * 100)}%)
-            </span>
-          </span>
-        );
-      }
-
-      const reconstructMatch = part.match(/^<reconstruct[^>]*>([\s\S]*)<\/reconstruct>$/);
-      if (reconstructMatch) {
-        const word = reconstructMatch[1];
-        return (
-          <span
-            key={i}
-            className="relative group cursor-help transition-all"
-            style={{
-              background: "rgba(220,38,38,0.15)",
-              color: isLight ? "#991b1b" : "#FCA5A5",
-              padding: "2px 5px",
-              borderRadius: "4px",
-              margin: "0 2px"
-            }}
-          >
-            {word}
-            <span className="absolute -top-10 left-1/2 -translate-x-1/2 opacity-0 group-hover:opacity-100 transition-opacity bg-red-900 border border-red-500 text-white text-[10px] font-black uppercase tracking-[0.2em] px-3 py-1.5 rounded shadow-xl whitespace-nowrap z-50 pointer-events-none">
-              Reconstruction
-            </span>
-          </span>
-        );
-      }
-
-      const verifiedMatch = part.match(/^<verified[^>]*>([\s\S]*)<\/verified>$/);
-      if (verifiedMatch) {
-        const word = verifiedMatch[1];
-        return (
-          <span
-            key={i}
-            className="inline-block bg-purple-500/20 border border-purple-500 px-2 py-0.5 rounded-md mx-0.5 text-sm"
-            style={{ color: isLight ? "#6d28d9" : "#d8b4fe" }}
-          >
-            {word}
-          </span>
-        );
-      }
-
-      return <span key={i} style={{ whiteSpace: "pre-wrap" }}>{part}</span>;
-    });
   };
 
   const isLight = theme.name === "LIGHT";
@@ -471,13 +388,16 @@ export default function PublicView({ theme }) {
 
                 {/* Full Width Transcript Section */}
                 <div className="w-full mt-4 animate-[fadeIn_0.6s_ease-out]">
-                  <div className="flex items-center justify-between mb-6 pl-1">
-                    <h3 className="text-xs font-bold tracking-[0.3em] uppercase text-center lg:text-left" style={{ color: theme.subtext }}>Original Paleographic Transcript</h3>
-                    {result.overallAccuracy && (
-                      <span className="text-[10px] font-black tracking-widest uppercase px-3 py-1.5 rounded-full border" style={{ color: theme.accent, borderColor: theme.accent, backgroundColor: `${theme.accent}15` }}>
-                        Accuracy: {result.overallAccuracy}
-                      </span>
-                    )}
+                  <div className="flex flex-wrap items-center justify-between gap-4 mb-6 pl-1">
+                    <div className="flex items-center gap-3">
+                      <h3 className="text-xs font-bold tracking-[0.3em] uppercase text-center lg:text-left" style={{ color: theme.subtext }}>Original Paleographic Transcript</h3>
+                      {result.overallAccuracy && (
+                        <span className="text-[10px] font-black tracking-widest uppercase px-3 py-1.5 rounded-full border" style={{ color: theme.accent, borderColor: theme.accent, backgroundColor: `${theme.accent}15` }}>
+                          Accuracy: {result.overallAccuracy}
+                        </span>
+                      )}
+                    </div>
+                    <ExportToolbar result={result} theme={theme} />
                   </div>
                   {isLowLegibility(result) && (
                     <div
@@ -494,7 +414,7 @@ export default function PublicView({ theme }) {
                     style={{ backgroundColor: theme.headerBg, border: `1.5px solid ${theme.border}`, boxShadow: theme.cardShadow }}
                   >
                     <div className="text-lg md:text-xl font-serif leading-[2.4] drop-shadow-sm" style={{ color: theme.text, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
-                      {renderTranscription(result.transcript)}
+                      <AnnotatedTranscript transcript={result.transcript} theme={theme} />
                     </div>
                   </div>
                 </div>

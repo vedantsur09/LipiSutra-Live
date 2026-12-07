@@ -26,7 +26,7 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID
 };
 
-const app = initializeApp(firebaseConfig);
+export const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
 export const auth = getAuth(app);
 
@@ -58,7 +58,7 @@ export async function resolveUserRole(user) {
 }
 
 export function hasViewAccess(role, targetView) {
-  if (targetView === "public") return true;
+  if (targetView === "public" || targetView === "archives") return true;
   if (targetView === "historian") return role === "historian" || role === "admin";
   if (targetView === "museum") return role === "museum" || role === "admin";
   return false;
@@ -118,7 +118,7 @@ export async function checkExistingHash(hash) {
   }
 }
 
-export async function saveDocument(geminiResult, role, hash, imageThumb) {
+export async function saveDocument(geminiResult, role, hash, imageThumb, imageUrl = null) {
   const docRef = doc(db, "documents", hash);
   await runTransaction(db, async (transaction) => {
     const existing = await transaction.get(docRef);
@@ -134,6 +134,7 @@ export async function saveDocument(geminiResult, role, hash, imageThumb) {
         analysis_version: ANALYSIS_VERSION,
         ai_output: geminiResult,
         image_thumb: imageThumb || data.image_thumb || null,
+        imageUrl: imageUrl || data.imageUrl || null,
         timestamp: serverTimestamp()
       });
       return;
@@ -148,6 +149,7 @@ export async function saveDocument(geminiResult, role, hash, imageThumb) {
       ai_output: geminiResult,
       historian_output: null,
       image_thumb: imageThumb || null,
+      imageUrl: imageUrl || null,
       timestamp: serverTimestamp()
     });
   });
