@@ -106,6 +106,12 @@ GEMINI_API_KEY=
 # GEMINI_MODEL=gemini-2.5-flash
 
 # ──────────────────────────────────────
+# Distributed Rate Limiting (Optional, Server-only)
+# ──────────────────────────────────────
+# UPSTASH_REDIS_REST_URL=
+# UPSTASH_REDIS_REST_TOKEN=
+
+# ──────────────────────────────────────
 # Google Maps JavaScript API (HTTP-referrer restricted)
 # ──────────────────────────────────────
 VITE_MAPS_KEY=

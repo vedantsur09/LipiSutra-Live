@@ -6,7 +6,8 @@ const MAX_TEXT_LENGTH = 25000;
 export default async function handler(req, res) {
   const body = await prepareApiRequest(req, res, {
     maxBytes: TRANSLATE_MAX_BYTES,
-    rateLimitMax: 30
+    rateLimitMax: 30,
+    rateLimitNamespace: "translate"
   });
   if (!body) return;
 

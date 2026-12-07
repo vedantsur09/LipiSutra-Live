@@ -8,7 +8,8 @@ const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 export default async function handler(req, res) {
   const body = await prepareApiRequest(req, res, {
     maxBytes: ANALYZE_MAX_BYTES,
-    rateLimitMax: 20
+    rateLimitMax: 20,
+    rateLimitNamespace: "analyze"
   });
   if (!body) return;
 
