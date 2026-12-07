@@ -1,9 +1,18 @@
 import { useState, useEffect } from "react";
 import { db } from "../services/firebase";
-import { collection, onSnapshot, orderBy, query } from "firebase/firestore";
+import {
+  collection,
+  getCountFromServer,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  where
+} from "firebase/firestore";
 import { normalizeDocument, parseAccuracy } from "../utils/documents";
 
 const PULSE_DURATION_MS = 1500;
+const FEED_LIMIT = 50;
 
 function useCountUp(target, duration = 1200) {
   const [value, setValue] = useState(0);
@@ -26,7 +35,7 @@ export default function MuseumView({ theme }) {
     totalDocs: 0,
     digitizedCount: 0,
     pendingCount: 0,
-    avgConfidence: 0,
+    avgConfidence: 0
   });
   const [pulseTotal, setPulseTotal] = useState(false);
 
@@ -37,27 +46,56 @@ export default function MuseumView({ theme }) {
 
   useEffect(() => {
     let pulseTimer;
-    const q = query(collection(db, "documents"), orderBy("timestamp", "desc"));
-    const unsub = onSnapshot(q, (snapshot) => {
-      const allDocs = snapshot.docs.map(d => normalizeDocument(d.id, d.data()));
-      setDocs(allDocs);
+    let isMounted = true;
+    let countSeq = 0;
 
-      const withAccuracy = allDocs.filter(d => d.overallAccuracy !== undefined);
+    const docsCol = collection(db, "documents");
+    const q = query(docsCol, orderBy("timestamp", "desc"), limit(FEED_LIMIT));
+
+    const unsub = onSnapshot(q, async (snapshot) => {
+      if (!isMounted) return;
+      const boundedDocs = snapshot.docs.map((d) => normalizeDocument(d.id, d.data()));
+      setDocs(boundedDocs);
+
+      const withAccuracy = boundedDocs.filter((d) => d.overallAccuracy !== undefined && d.overallAccuracy !== null);
       const accuracySum = withAccuracy.reduce((sum, d) => sum + parseAccuracy(d.overallAccuracy), 0);
-      const digitized = allDocs.filter(d => d.isVerified).length;
+      const avgConfidence = withAccuracy.length > 0 ? Math.round(accuracySum / withAccuracy.length) : 0;
+
+      const seq = ++countSeq;
+      let totalDocs = boundedDocs.length;
+      let digitizedCount = boundedDocs.filter((d) => d.isVerified).length;
+      let pendingCount = totalDocs - digitizedCount;
+
+      try {
+        const [totalSnap, verifiedSnap, pendingSnap] = await Promise.all([
+          getCountFromServer(docsCol),
+          getCountFromServer(query(docsCol, where("status", "==", "verified"))),
+          getCountFromServer(query(docsCol, where("status", "==", "pending")))
+        ]);
+        if (!isMounted || seq !== countSeq) return;
+        totalDocs = totalSnap.data().count;
+        digitizedCount = verifiedSnap.data().count;
+        pendingCount = pendingSnap.data().count;
+      } catch (err) {
+        console.warn("Server aggregation count unavailable, using bounded feed counts:", err.message);
+      }
+
+      if (!isMounted || seq !== countSeq) return;
 
       setStats({
-        totalDocs: allDocs.length,
-        digitizedCount: digitized,
-        pendingCount: allDocs.length - digitized,
-        avgConfidence: withAccuracy.length > 0 ? Math.round(accuracySum / withAccuracy.length) : 0,
+        totalDocs,
+        digitizedCount,
+        pendingCount,
+        avgConfidence
       });
 
       setPulseTotal(true);
       clearTimeout(pulseTimer);
       pulseTimer = setTimeout(() => setPulseTotal(false), PULSE_DURATION_MS);
     }, (error) => console.error("Museum dashboard failed to load:", error));
+
     return () => {
+      isMounted = false;
       unsub();
       clearTimeout(pulseTimer);
     };
@@ -86,7 +124,7 @@ export default function MuseumView({ theme }) {
             { label: "Pending", value: animPend, color: "text-red-400" },
             { label: "Avg Confidence", value: animConf + "%", color: "text-blue-400" }
           ].map((stat, i) => (
-            <div key={i} className={`rounded-xl p-6 text-center border shadow-inner transition-all duration-500 ${pulseTotal && i === 0 ? 'ring-2 ring-gold-500/50 shadow-gold-500/20' : ''}`} style={{ backgroundColor: theme.surface, borderColor: theme.border }}>
+            <div key={i} className={`rounded-xl p-6 text-center border shadow-inner transition-all duration-500 ${pulseTotal && i === 0 ? "ring-2 ring-gold-500/50 shadow-gold-500/20" : ""}`} style={{ backgroundColor: theme.surface, borderColor: theme.border }}>
               <div className={`text-4xl font-bold font-heading mb-2 ${stat.color}`}>
                 {stat.value}
               </div>
@@ -100,10 +138,11 @@ export default function MuseumView({ theme }) {
           <strong className="text-sm tracking-widest uppercase font-semibold block mb-6" style={{ color: theme.text }}>Recent Documents (Live Feed)</strong>
           <div className="overflow-x-auto border rounded-lg" style={{ borderColor: theme.border }}>
             <table className="min-w-full text-left" style={{ backgroundColor: theme.surface }}>
+              <caption className="visually-hidden">Recent manuscripts in the collection</caption>
               <thead className="border-b" style={{ backgroundColor: theme.headerBg, borderColor: theme.border }}>
                 <tr>
-                  {["Document ID", "Script", "Status", "Timestamp"].map(h => (
-                    <th key={h} className="px-6 py-4 text-xs tracking-widest uppercase font-semibold" style={{ color: theme.subtext }}>{h}</th>
+                  {["Document ID", "Script", "Status", "Timestamp"].map((h) => (
+                    <th key={h} scope="col" className="px-6 py-4 text-xs tracking-widest uppercase font-semibold" style={{ color: theme.subtext }}>{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -111,14 +150,14 @@ export default function MuseumView({ theme }) {
                 {recentFive.length === 0 && (
                   <tr><td colSpan={4} className="px-6 py-8 text-center opacity-50" style={{ color: theme.subtext }}>No documents in collection yet.</td></tr>
                 )}
-                {recentFive.map(d => (
+                {recentFive.map((d) => (
                   <tr key={d.id} className="transition-colors" style={{ backgroundColor: theme.surface }}>
                     <td className="px-6 py-4 font-mono text-xs" style={{ color: theme.text }}>{d.id.slice(0, 20) + "..."}</td>
                     <td className="px-6 py-4" style={{ color: theme.subtext }}>{d.script || "—"}</td>
                     <td className="px-6 py-4">
                       <span className={`px-3 py-1 rounded-full text-xs font-semibold border ${d.isVerified ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/20" :
-                          "bg-amber-500/10 text-amber-400 border-amber-500/20"
-                        }`}>
+                        "bg-amber-500/10 text-amber-400 border-amber-500/20"
+                      }`}>
                         {d.isVerified ? "✅ Verified" : "⏳ Pending"}
                       </span>
                     </td>

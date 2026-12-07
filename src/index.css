@@ -30,6 +30,20 @@
     from { opacity: 0; transform: translateY(10px); }
     to { opacity: 1; transform: translateY(0); }
   }
+  @keyframes pulse-spin {
+    0% {
+      transform: rotate(0deg) scale(0.9);
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--pulse-accent, #D4A017) 40%, transparent);
+    }
+    50% {
+      transform: rotate(180deg) scale(1.1);
+      box-shadow: 0 0 0 20px transparent;
+    }
+    100% {
+      transform: rotate(360deg) scale(0.9);
+      box-shadow: 0 0 0 0 transparent;
+    }
+  }
 }
 
 @layer base {
@@ -57,6 +71,29 @@
   h1, h2, h3, h4, .font-heading {
     color: #C9A84C;
   }
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(10, 6, 2, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
 }
 
 /* Semi-transparent Glassmorphism Cards */
