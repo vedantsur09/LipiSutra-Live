@@ -43,26 +43,23 @@
 ## ⚙️ System Architecture
 
 ```
-User Upload
+User Upload (JPEG / PNG / WebP, auto-compressed if > 3 MB)
     ↓
-SHA-256 Hash Check
-    ├── Match Found → Serve cached Purple-verified result (50ms)
-    └── New Document → Async Queue
+Client SHA-256 Hash Check + Optional Firebase Storage Upload
+    ├── Cache Hit (Firestore) → Serve verified / current-version result
+    └── Cache Miss → POST /api/analyze (Server Proxy + Rate Limiter)
                            ↓
-                    Agent 1: OCR + Transliteration
-                    (Gemini Vision + Cloud Vision API)
+                    Gatekeeper Pre-Scan (Damaged vs. Pristine)
+                    (Gemini 2.5 Flash / Lite via x-goog-api-key)
                            ↓
-                    Agent 2: Gap Filling + Translation
-                    (Gemini 1.5 Pro + Cloud Translation + Bhashini)
+                    Engine 1 (Literal OCR) or Engine 2 (Reconstructor)
+                    + Confidence Provenance Tags (<predict>, <reconstruct>)
                            ↓
-                    Agent 3: Output Formatting
-                    (Structured text + TTS via Cloud Text-to-Speech)
+                    Server-Side Firestore Persistence (Firebase Admin SDK)
                            ↓
-                    Confidence Scoring → Color Provenance System
-                           ↓
-                    Firestore → Dashboard Delivery
-                           ↓
-                    Google Maps Heritage Pin Layer
+                    Public View / Archives / Historian Review (RBAC)
+                    + Immutable Correction Audit Logs (corrections/)
+                    + Google Maps Heritage Pin Layer & Web Speech TTS
 ```
 
 ---
@@ -70,16 +67,16 @@ SHA-256 Hash Check
 ## 🛠️ Tech Stack
 
 ### Frontend
-- **React + Vite** — Modern, responsive interface
-- **Role-Based Perspective Switcher** — Instant UI switching across 3 user roles
-- **Confidence Heatmap UI** — Color-coded provenance display (Yellow/Red/Purple)
-- **Real-time progress indicator** — Shows document pipeline stage during async processing
-- **Deployed on Vercel**
+- **React + Vite + Tailwind CSS v4** — Modern, responsive interface with Dark/Light themes
+- **Role-Based Access Control** — Public Scanner & Archives + Firebase Auth-gated Historian & Museum Admin views
+- **Confidence Provenance UI** — Color-coded `<predict>`, `<reconstruct>`, and `<verified>` highlights
+- **Export & Accessibility** — Copy, `.txt`, `.json`, print/PDF export, and Web Speech API TTS
 
 ### Backend & Database
-- **Firebase Firestore** — Document storage, RLHF correction logs
-- **Firebase Auth** — Role-based access control
-- **SHA-256 Deduplication** — Client-side hashing before API calls
+- **Server-Side API Proxy (`/api/analyze`, `/api/translate`)** — Vercel Serverless Functions, Vite dev middleware, or `server.js` in Docker
+- **Upstash Redis / In-Memory Rate Limiting** — Per-endpoint IP throttling with graceful fallback
+- **Firebase Admin SDK + Cloud Firestore** — Server-side document persistence, SHA-256 deduplication, and immutable RLHF `corrections/` logs
+- **Firebase Auth & Cloud Storage** — Role-based access control and manuscript scan storage
 
 ### Google Ecosystem
 

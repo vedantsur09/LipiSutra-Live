@@ -36,21 +36,3 @@ Thank you for your interest in contributing! 🙏
 
 ## Reporting Issues
 Open a GitHub Issue with steps to reproduce the bug.
-```
-
----
-
-## Your `src/` Structure
-
-I can see you have: `assets`, `components`, `services`, `App.css`, `App.jsx`, `index.css`, `main.jsx` — **no `hooks/` or `utils/` folders**.
-
-So update that section in `README.md` to:
-```
-├── src/
-│   ├── assets/              # Images and static assets
-│   ├── components/          # Reusable UI components
-│   ├── services/            # API integration layer
-│   ├── App.jsx              # Root component
-│   ├── App.css
-│   ├── index.css
-│   └── main.jsx
