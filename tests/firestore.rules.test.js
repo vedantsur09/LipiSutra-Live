@@ -99,13 +99,9 @@ describe("Firestore security rules", {
   let testEnv;
 
   before(async () => {
-    const [host, rawPort] = EMULATOR_HOST.split(":");
-    const port = Number(rawPort) || 8080;
     testEnv = await initializeTestEnvironment({
       projectId: "demo-lipisutra",
       firestore: {
-        host,
-        port,
         rules: readFileSync("firestore.rules", "utf8")
       }
     });
