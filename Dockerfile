@@ -40,7 +40,9 @@ FROM node:20-alpine AS api
 
 WORKDIR /app
 
-COPY --chown=node:node package.json ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && chown -R node:node /app
+
 COPY --chown=node:node server.js ./
 COPY --chown=node:node api ./api
 

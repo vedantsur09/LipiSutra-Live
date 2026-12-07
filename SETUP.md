@@ -112,6 +112,14 @@ GEMINI_API_KEY=
 # UPSTASH_REDIS_REST_TOKEN=
 
 # ──────────────────────────────────────
+# Firebase Admin SDK (Server-only; never prefix with VITE_)
+# ──────────────────────────────────────
+# FIREBASE_SERVICE_ACCOUNT_JSON=
+# FIREBASE_PROJECT_ID=
+# FIREBASE_CLIENT_EMAIL=
+# FIREBASE_PRIVATE_KEY=
+
+# ──────────────────────────────────────
 # Google Maps JavaScript API (HTTP-referrer restricted)
 # ──────────────────────────────────────
 VITE_MAPS_KEY=

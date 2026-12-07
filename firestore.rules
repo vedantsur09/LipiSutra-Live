@@ -15,15 +15,17 @@ rules_version = '2';
 //     user role documents must be provisioned via Firebase Admin SDK / Console.
 //
 // Collection: documents/{docId}
-// Document ID: 64-character lowercase SHA-256 hex digest of the base64 image
-//              (enforced on create via ^[0-9a-f]{64}$).
-// Fields on create (written by saveDocument):
-//   - searchCount: int (required, must equal 1)
-//   - status: string (required, must equal 'pending')
-//   - priority_score: int (required, 0 <= priority_score <= 100, immutable)
-//   - analysis_version: int (required, 1 <= analysis_version <= 1000, immutable)
-//   - uploaded_by_role: string (required, must equal 'public', immutable)
-//   - ai_output: map (required, <= 20 keys, immutable)
+// Document ID: 64-character lowercase SHA-256 hex digest of the image payload.
+// Lifecycle: Document creation and stale-version AI re-analysis upgrades are
+//            performed server-side via Firebase Admin SDK in /api/analyze;
+//            client-side create and delete operations are denied.
+// Fields created/upgraded server-side:
+//   - searchCount: int (1 on create; incremented +1 on public cache hit)
+//   - status: string ('pending' on create; transitions once to 'verified')
+//   - priority_score: int (0..100, immutable from client)
+//   - analysis_version: int (1..1000, upgraded server-side only)
+//   - uploaded_by_role: string ('public', immutable from client)
+//   - ai_output: map (<= 20 keys, immutable from client)
 //       - script: string (optional, <= 200 chars)
 //       - inferredScript: string (optional, <= 200 chars)
 //       - era: string (optional, <= 200 chars)
@@ -35,10 +37,10 @@ rules_version = '2';
 //       - locations: list (optional, <= 100 items)
 //       - overallAccuracy: string (<= 50 chars) | number (0..100) | null (optional)
 //   - historian_output: null on create; map (<= 20 keys) on historian verification
-//   - image_thumb: string (<= 300000 chars) | null (required key, immutable)
-//   - timestamp: timestamp (required, must equal request.time, immutable)
+//   - image_thumb: string (<= 300000 chars) | null (immutable from client)
+//   - timestamp: timestamp (immutable from client)
 //
-// Fields modified/added on update:
+// Fields modified/added on client update:
 //   Branch 1 (Public cache-hit counter increment):
 //     - searchCount: int (must be 1 if absent on legacy docs, or resource.data.searchCount + 1)
 //   Branch 2 (Authenticated historian verification, single-edit lock):
@@ -48,11 +50,6 @@ rules_version = '2';
 //     - editedOnce: bool (required, must equal true)
 //     - status: string (required, must equal 'verified')
 //     - reviewedAt: timestamp (required, must equal request.time)
-//   Branch 3 (Public re-analysis upgrade on pending unverified docs):
-//     - analysis_version: int (must strictly increase: > current version and <= 1000)
-//     - ai_output: map (required, <= 20 keys, validated via isValidAnalysisOutput)
-//     - image_thumb: string (<= 300000 chars) | null (required)
-//     - timestamp: timestamp (required, must equal request.time)
 //
 // ===============================================================
 
@@ -96,11 +93,6 @@ service cloud.firestore {
       return request.resource.data.keys().hasAll(fields);
     }
 
-    // Validate the resulting document contains only allowed top-level fields
-    function hasOnlyAllowedFields(fields) {
-      return request.resource.data.keys().hasOnly(fields);
-    }
-
     // Validate an optional string key inside a map
     function isOptionalStringInMap(mapData, key, maxLen) {
       return !(key in mapData) ||
@@ -130,11 +122,6 @@ service cloud.firestore {
     // ===============================================================
     // Domain Validators
     // ===============================================================
-
-    // Validate SHA-256 lowercase hex document ID format
-    function isValidDocId(docId) {
-      return docId.size() == 64 && docId.matches('^[0-9a-f]{64}$');
-    }
 
     // Validate AI / historian paleographic analysis payload map
     function isValidAnalysisOutput(output) {
@@ -179,31 +166,6 @@ service cloud.firestore {
              isListElementString(fields, 9, 100);
     }
 
-    // Validate new document creation from public upload pipeline (saveDocument)
-    function isValidDocumentCreate(docId) {
-      let data = request.resource.data;
-      let requiredKeys = [
-        'searchCount', 'status', 'priority_score', 'analysis_version',
-        'uploaded_by_role', 'ai_output', 'historian_output',
-        'image_thumb', 'timestamp'
-      ];
-      return isValidDocId(docId) &&
-             hasOnlyAllowedFields(requiredKeys) &&
-             hasRequiredFields(requiredKeys) &&
-             data.searchCount is int && data.searchCount == 1 &&
-             data.status is string && data.status == 'pending' &&
-             data.priority_score is int &&
-             data.priority_score >= 0 && data.priority_score <= 100 &&
-             data.analysis_version is int &&
-             data.analysis_version >= 1 && data.analysis_version <= 1000 &&
-             data.uploaded_by_role is string && data.uploaded_by_role == 'public' &&
-             data.historian_output == null &&
-             (data.image_thumb == null ||
-               (data.image_thumb is string && data.image_thumb.size() <= 300000)) &&
-             data.timestamp is timestamp && data.timestamp == request.time &&
-             isValidAnalysisOutput(data.ai_output);
-    }
-
     // Update Branch 1: Public cache-hit atomic searchCount increment (+1 only)
     function isValidSearchCountIncrement() {
       let before = resource.data;
@@ -238,31 +200,6 @@ service cloud.firestore {
              isValidHighlightedFields(after.highlightedFields);
     }
 
-    // Update Branch 3: Public re-analysis upgrade on unverified pending docs
-    function isValidReanalysisUpgrade() {
-      let before = resource.data;
-      let after = request.resource.data;
-      let allowedUpgradeKeys = [
-        'analysis_version', 'ai_output', 'image_thumb', 'timestamp'
-      ];
-      let prevVersion = before.get('analysis_version', 0);
-      return before.get('editedOnce', false) != true &&
-             before.get('status', '') == 'pending' &&
-             after.diff(before).affectedKeys().hasOnly(allowedUpgradeKeys) &&
-             hasRequiredFields(allowedUpgradeKeys) &&
-             after.analysis_version is int &&
-             (
-               (prevVersion == null && after.analysis_version >= 1) ||
-               ((prevVersion is int || prevVersion is float) &&
-                after.analysis_version > prevVersion)
-             ) &&
-             after.analysis_version <= 1000 &&
-             after.timestamp is timestamp && after.timestamp == request.time &&
-             isValidAnalysisOutput(after.ai_output) &&
-             (after.image_thumb == null ||
-               (after.image_thumb is string && after.image_thumb.size() <= 300000));
-    }
-
     // ===============================================================
     // Collection Rules
     // ===============================================================
@@ -273,12 +210,11 @@ service cloud.firestore {
       allow list, create, update, delete: if false;
     }
 
-    // Manuscript analysis records (public read & hash-keyed create, bounded updates)
+    // Manuscript analysis records (public read, server-managed create/delete, bounded updates)
     match /documents/{docId} {
       allow read: if true;
-      allow create: if isValidDocumentCreate(docId);
+      allow create: if false;
       allow update: if isValidSearchCountIncrement() ||
-                       isValidReanalysisUpgrade() ||
                        (hasHistorianRole() && isValidHistorianVerification());
       allow delete: if false;
     }

@@ -14,15 +14,25 @@ function geminiDevProxyPlugin() {
   };
 }
 
+const SERVER_ONLY_ENV_KEYS = [
+  "GEMINI_API_KEY",
+  "GEMINI_MODEL",
+  "UPSTASH_REDIS_REST_URL",
+  "UPSTASH_REDIS_REST_TOKEN",
+  "FIREBASE_SERVICE_ACCOUNT_JSON",
+  "FIREBASE_PROJECT_ID",
+  "FIREBASE_CLIENT_EMAIL",
+  "FIREBASE_PRIVATE_KEY"
+];
+
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   // Expose server-only variables to Node middleware without leaking them via import.meta.env
   const env = loadEnv(mode, process.cwd(), "");
-  if (env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY) {
-    process.env.GEMINI_API_KEY = env.GEMINI_API_KEY;
-  }
-  if (env.GEMINI_MODEL && !process.env.GEMINI_MODEL) {
-    process.env.GEMINI_MODEL = env.GEMINI_MODEL;
+  for (const key of SERVER_ONLY_ENV_KEYS) {
+    if (env[key] && !process.env[key]) {
+      process.env[key] = env[key];
+    }
   }
 
   return {

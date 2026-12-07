@@ -74,12 +74,19 @@ export default function UploadSection({
         return;
       }
 
-      const geminiResult = await analyzeDocument(base64, mimeType);
+      const geminiResult = await analyzeDocument(base64, mimeType, thumbnail);
       if (!isCurrent()) return;
 
-      onResult(geminiResult);
-      saveDocument(geminiResult, "public", hash, thumbnail)
-        .catch((e) => console.warn("Failed to cache document in Firestore:", e.message));
+      const persistedServerSide = geminiResult?._persisted === true;
+      const cleanResult = { ...geminiResult };
+      delete cleanResult._cached;
+      delete cleanResult._persisted;
+
+      onResult(cleanResult);
+      if (!persistedServerSide) {
+        saveDocument(cleanResult, "public", hash, thumbnail)
+          .catch((e) => console.warn("Failed to cache document in Firestore:", e.message));
+      }
     } catch (err) {
       console.error("Document analysis failed:", err);
       if (isCurrent()) {
